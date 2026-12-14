@@ -21,14 +21,14 @@ enum DeathStyle { EXPLODE, BURN_ASH, MELT, ARCANE_SHATTER }
 const CONFIG := {
 	Archetype.SKELETON_WARRIOR: {
 		"name": "Skeleton Warrior",
-		"model": "res://assets/models/enemies/skeleton_warrior.glb",
+		"model": "res://models/skeleton-animated/source/Skeleton animated.fbx",
 		"hp": 72.0, "speed": 4.4, "damage": 14.0, "range": 2.35, "preferred": 1.8,
 		"telegraph": 0.42, "cooldown": 1.1, "radius": 0.48, "height": 1.85,
 		"ranged": false, "flying": false, "sound": "skel_rattle", "gib_col": Color(0.76, 0.72, 0.62),
 	},
 	Archetype.BONE_ARCHER: {
 		"name": "Bone Archer",
-		"model": "res://assets/models/enemies/bone_archer.glb",
+		"model": "res://models/skeleton-animated/source/Skeleton animated.fbx",
 		"hp": 58.0, "speed": 4.2, "damage": 13.0, "range": 19.0, "preferred": 11.0,
 		"telegraph": 0.55, "cooldown": 1.85, "radius": 0.45, "height": 1.85,
 		"ranged": true, "flying": false, "sound": "skel_rattle", "gib_col": Color(0.72, 0.70, 0.60),
@@ -106,6 +106,32 @@ var _extra_meshes: Array[MeshInstance3D] = []
 var _tele_light: OmniLight3D
 var last_death_style: int = -1
 
+# Bip01 FBX Skeletal Rig state (Skeleton Warrior Option B)
+var _bip_skel: Skeleton3D = null
+var _bip_ap: AnimationPlayer = null
+var _bip_bones: Dictionary = {}
+var _bip_rest_global_inv: Dictionary = {}
+var _bip_rest_local_q: Dictionary = {}
+var _bip_cur_eulers: Dictionary = {}
+var _bip_base_y: float = 0.46
+var _bip_bow_node: Node3D = null
+var _bip_arrow_node: Node3D = null
+
+# Quadruped Skinned Rig state (Ember Hellhound / Crypt Hound)
+var _quad_skel: Skeleton3D = null
+var _quad_bones: Dictionary = {}
+var _quad_cur_eulers: Dictionary = {}
+
+# Biped Skinned Demon Rig state (Black Demon / Stone Brute / Krovath / Malakor)
+var _demon_skel: Skeleton3D = null
+var _demon_bones: Dictionary = {}
+var _demon_cur_eulers: Dictionary = {}
+
+# Flying Skinned Imp Rig state (Fat Imp / Floating Imp)
+var _imp_skel: Skeleton3D = null
+var _imp_bones: Dictionary = {}
+var _imp_cur_eulers: Dictionary = {}
+
 static var _tex_cache: Dictionary = {}
 static var _enemy_shader: Shader = null
 
@@ -161,11 +187,21 @@ func setup(p_archetype: int, p_pos: Vector3, p_sector_id: int, p_force_boss: boo
 	if scene:
 		_model_root = scene.instantiate() as Node3D
 		add_child(_model_root)
-		for lname in ["Torso", "Head", "ArmL", "ArmR", "LegL", "LegR", "KneeL", "KneeR", "FootL", "FootR", "WingL", "WingR", "Tail"]:
-			var found := _model_root.find_child(lname, true, false)
-			if found is Node3D:
-				_limbs[lname] = found
-		_apply_enemy_pbr_recursive(_model_root)
+		var skel_node := _find_node_by_class(_model_root, "Skeleton3D") as Skeleton3D
+		if skel_node != null and skel_node.find_bone("Bip01_Pelvis") >= 0:
+			_setup_bip01_skeleton(skel_node)
+		elif skel_node != null and skel_node.find_bone("FrontLegL") >= 0:
+			_setup_quad_skeleton(skel_node)
+		elif skel_node != null and skel_node.find_bone("DemonPelvis") >= 0:
+			_setup_demon_skeleton(skel_node)
+		elif skel_node != null and skel_node.find_bone("ImpTorso") >= 0:
+			_setup_imp_skeleton(skel_node)
+		else:
+			for lname in ["Torso", "Head", "Jaw", "ArmL", "ArmR", "ForearmL", "ForearmR", "LegL", "LegR", "KneeL", "KneeR", "FootL", "FootR", "WingL", "WingR", "Tail"]:
+				var found := _model_root.find_child(lname, true, false)
+				if found is Node3D:
+					_limbs[lname] = found
+			_apply_enemy_pbr_recursive(_model_root)
 
 	_tele_light = OmniLight3D.new()
 	_tele_light.position = Vector3(0.0, float(_cfg.height) * 0.72, -0.35)
@@ -186,7 +222,804 @@ func wake_up() -> void:
 
 
 func get_limb_names() -> Array:
+	if _bip_skel != null:
+		return _bip_bones.keys()
+	if _quad_skel != null:
+		return _quad_bones.keys()
+	if _demon_skel != null:
+		return _demon_bones.keys()
+	if _imp_skel != null:
+		return _imp_bones.keys()
 	return _limbs.keys()
+
+
+func _find_node_by_class(node: Node, cls_name: String) -> Node:
+	if node.get_class() == cls_name:
+		return node
+	for c in node.get_children():
+		var found := _find_node_by_class(c, cls_name)
+		if found != null:
+			return found
+	return null
+
+
+static func _get_bip01_tex_set() -> Dictionary:
+	const KEY := "__bip01_skeleton_2k"
+	if _tex_cache.has(KEY):
+		return _tex_cache[KEY]
+	var base := "res://models/skeleton-animated/textures/"
+	var d := {
+		"albedo": load(base + "Skeleton_Body_BaseColor.png") as Texture2D,
+		"normal": load(base + "Skeleton_Body_Normal.png") as Texture2D,
+		"roughness": load(base + "Skeleton_Body_Roughness.png") as Texture2D,
+		"ao": load(base + "Skeleton_Body_AO.png") as Texture2D,
+	}
+	_tex_cache[KEY] = d
+	return d
+
+
+func _setup_bip01_skeleton(skel: Skeleton3D) -> void:
+	_bip_skel = skel
+	# Bip01 FBX faces +Z; rotate PI around Y so it faces -Z (Godot enemy forward)
+	_model_root.rotation.y = PI
+
+	_bip_ap = _find_node_by_class(_model_root, "AnimationPlayer") as AnimationPlayer
+	if _bip_ap != null:
+		_bip_ap.stop()
+
+	var names := [
+		"Bip01_Pelvis", "Bip01_Spine", "Bip01_Spine1", "Bip01_Spine2", "Bip01_Spine4",
+		"Bip01_Neck1", "Bip01_Head1",
+		"Bip01_L_UpperArm", "Bip01_L_Forearm", "Bip01_L_Hand",
+		"Bip01_R_UpperArm", "Bip01_R_Forearm", "Bip01_R_Hand",
+		"Bip01_L_Thigh", "Bip01_L_Calf", "Bip01_L_Foot",
+		"Bip01_R_Thigh", "Bip01_R_Calf", "Bip01_R_Foot",
+	]
+	for bn in names:
+		var idx := _bip_skel.find_bone(bn)
+		if idx >= 0:
+			_bip_bones[bn] = idx
+			_bip_rest_global_inv[bn] = _bip_skel.get_bone_global_rest(idx).basis.orthonormalized().inverse()
+			_bip_rest_local_q[bn] = _bip_skel.get_bone_rest(idx).basis.orthonormalized().get_rotation_quaternion()
+			_bip_cur_eulers[bn] = Vector3.ZERO
+
+	# Ground feet cleanly on y = 0 using Bip01 rest pose scale (0.0254 in->m)
+	var fl := _bip_skel.find_bone("Bip01_L_Foot")
+	var fr := _bip_skel.find_bone("Bip01_R_Foot")
+	if fl >= 0 and fr >= 0:
+		var bip_node := _bip_skel.get_parent() as Node3D
+		var bip_xf := bip_node.transform if bip_node != null else Transform3D.IDENTITY
+		var ly := (bip_xf * _bip_skel.get_bone_global_rest(fl).origin).y
+		var ry := (bip_xf * _bip_skel.get_bone_global_rest(fr).origin).y
+		_bip_base_y = -(minf(ly, ry) - 0.085)
+	_model_root.position.y = _bip_base_y
+
+	# Apply 2K UV PBR material to the anatomical skeleton mesh (distinct tint for Archer vs Warrior)
+	if _enemy_shader == null:
+		_enemy_shader = load("res://assets/shaders/enemy_pbr.gdshader") as Shader
+	var ts := _get_bip01_tex_set()
+	var bone_sm := ShaderMaterial.new()
+	bone_sm.shader = _enemy_shader
+	bone_sm.set_shader_parameter("use_uv_maps", true)
+	bone_sm.set_shader_parameter("albedo_tex", ts.albedo)
+	bone_sm.set_shader_parameter("normal_tex", ts.normal)
+	bone_sm.set_shader_parameter("roughness_tex", ts.roughness)
+	bone_sm.set_shader_parameter("ao_tex", ts.ao)
+	if archetype == Archetype.BONE_ARCHER:
+		bone_sm.set_shader_parameter("tint", Color(0.76, 0.75, 0.68))
+		bone_sm.set_shader_parameter("rim_color", Color(0.24, 0.36, 0.30))
+	else:
+		bone_sm.set_shader_parameter("tint", Color(0.92, 0.88, 0.82))
+		bone_sm.set_shader_parameter("rim_color", Color(0.32, 0.30, 0.28))
+	bone_sm.set_shader_parameter("normal_strength", 1.45)
+	bone_sm.set_shader_parameter("metallic_val", 0.0)
+	bone_sm.set_shader_parameter("roughness_scale", 1.05)
+	bone_sm.set_shader_parameter("rim_strength", 0.06)
+	bone_sm.set_shader_parameter("mottle_strength", 0.25)
+	_pbr_mats.append(bone_sm)
+	_apply_mat_to_meshes(_model_root, bone_sm)
+
+	# Attach archetype-specific wargear via BoneAttachment3D
+	if archetype == Archetype.BONE_ARCHER:
+		_attach_bip01_archer_gear()
+	else:
+		_attach_bip01_gear()
+
+
+func _apply_mat_to_meshes(node: Node, sm: ShaderMaterial) -> void:
+	if node is MeshInstance3D:
+		node.material_override = sm
+	for c in node.get_children():
+		_apply_mat_to_meshes(c, sm)
+
+
+func _attach_bip01_gear() -> void:
+	var steel_mat := _make_pbr_mat("tarnished_iron", Color(0.86, 0.85, 0.84), 3.2, 1.35, 0.92, 0.68, Color(0.45, 0.46, 0.50))
+	steel_mat.set_shader_parameter("rim_strength", 0.10)
+	var iron_mat := _make_pbr_mat("tarnished_iron", Color(0.46, 0.40, 0.36), 3.0, 1.60, 0.82, 1.05, Color(0.32, 0.28, 0.24))
+	iron_mat.set_shader_parameter("rim_strength", 0.08)
+	var wood_mat := _make_pbr_mat("aged_bone", Color(0.36, 0.24, 0.14), 3.4, 1.65, 0.0, 1.15, Color(0.22, 0.16, 0.10))
+	wood_mat.set_shader_parameter("rim_strength", 0.06)
+
+	if _bip_skel.find_bone("Bip01_R_Hand") >= 0:
+		var ba_r := BoneAttachment3D.new()
+		ba_r.bone_name = "Bip01_R_Hand"
+		_bip_skel.add_child(ba_r)
+		var sword := Node3D.new()
+		sword.position = Vector3(3.1, 0.3, 0.0)
+		sword.rotation_degrees = Vector3(-82.0, 0.0, 0.0)
+		sword.scale = Vector3(39.37, 39.37, 39.37)
+		ba_r.add_child(sword)
+
+		var grip := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.015
+		cm.bottom_radius = 0.016
+		cm.height = 0.16
+		grip.mesh = cm
+		grip.material_override = iron_mat
+		sword.add_child(grip)
+
+		var pommel := MeshInstance3D.new()
+		var pm := SphereMesh.new()
+		pm.radius = 0.026
+		pm.height = 0.048
+		pommel.mesh = pm
+		pommel.position = Vector3(0.0, -0.095, 0.0)
+		pommel.material_override = iron_mat
+		sword.add_child(pommel)
+
+		var guard := MeshInstance3D.new()
+		var gm := BoxMesh.new()
+		gm.size = Vector3(0.20, 0.024, 0.028)
+		guard.mesh = gm
+		guard.position = Vector3(0.0, 0.085, 0.0)
+		guard.material_override = iron_mat
+		sword.add_child(guard)
+
+		var blade := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.056, 0.72, 0.014)
+		blade.mesh = bm
+		blade.position = Vector3(0.0, 0.45, 0.0)
+		blade.material_override = steel_mat
+		sword.add_child(blade)
+
+		var tip := MeshInstance3D.new()
+		var tm := PrismMesh.new()
+		tm.size = Vector3(0.056, 0.16, 0.014)
+		tip.mesh = tm
+		tip.position = Vector3(0.0, 0.89, 0.0)
+		tip.material_override = steel_mat
+		sword.add_child(tip)
+
+	if _bip_skel.find_bone("Bip01_L_Forearm") >= 0:
+		var ba_l := BoneAttachment3D.new()
+		ba_l.bone_name = "Bip01_L_Forearm"
+		_bip_skel.add_child(ba_l)
+		var sh := Node3D.new()
+		sh.position = Vector3(7.4, 0.0, 2.5)
+		sh.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+		sh.scale = Vector3(39.37, 39.37, 39.37)
+		ba_l.add_child(sh)
+
+		var wood_disc := MeshInstance3D.new()
+		var wd := CylinderMesh.new()
+		wd.top_radius = 0.245
+		wd.bottom_radius = 0.255
+		wd.height = 0.026
+		wood_disc.mesh = wd
+		wood_disc.material_override = wood_mat
+		sh.add_child(wood_disc)
+
+		var iron_rim := MeshInstance3D.new()
+		var torus := TorusMesh.new()
+		torus.inner_radius = 0.232
+		torus.outer_radius = 0.268
+		iron_rim.mesh = torus
+		iron_rim.material_override = iron_mat
+		sh.add_child(iron_rim)
+
+		var boss := MeshInstance3D.new()
+		var bs := SphereMesh.new()
+		bs.radius = 0.068
+		bs.height = 0.072
+		boss.mesh = bs
+		boss.position = Vector3(0.0, 0.018, 0.0)
+		boss.material_override = iron_mat
+		sh.add_child(boss)
+
+		var spike := MeshInstance3D.new()
+		var sp := CylinderMesh.new()
+		sp.top_radius = 0.003
+		sp.bottom_radius = 0.018
+		sp.height = 0.075
+		spike.mesh = sp
+		spike.position = Vector3(0.0, 0.068, 0.0)
+		spike.material_override = iron_mat
+		sh.add_child(spike)
+
+
+func _attach_bip01_archer_gear() -> void:
+	var wood_mat := _make_pbr_mat("aged_bone", Color(0.42, 0.28, 0.16), 3.4, 1.55, 0.0, 1.05, Color(0.24, 0.20, 0.14))
+	wood_mat.set_shader_parameter("rim_strength", 0.06)
+	var iron_mat := _make_pbr_mat("tarnished_iron", Color(0.46, 0.42, 0.38), 3.0, 1.55, 0.84, 0.98, Color(0.30, 0.32, 0.30))
+	iron_mat.set_shader_parameter("rim_strength", 0.08)
+	var cloak_mat := _make_pbr_mat("tattered_cloth", Color(0.36, 0.48, 0.42), 3.4, 1.50, 0.0, 1.15, Color(0.20, 0.30, 0.26))
+	cloak_mat.set_shader_parameter("rim_strength", 0.05)
+
+	# 1. Recurve Bone/Wood Bow in Bip01_L_Hand
+	# In Bip01_L_Hand, +X = wrist->fingers, +Z = character forward, +Y = outward/up.
+	if _bip_skel.find_bone("Bip01_L_Hand") >= 0:
+		var ba_l := BoneAttachment3D.new()
+		ba_l.bone_name = "Bip01_L_Hand"
+		_bip_skel.add_child(ba_l)
+		var bow := Node3D.new()
+		bow.position = Vector3(3.0, -0.4, 0.6) # centered in left fist
+		bow.rotation_degrees = Vector3(0.0, 0.0, -24.0)
+		bow.scale = Vector3(39.37, 39.37, 39.37)
+		ba_l.add_child(bow)
+		_bip_bow_node = bow
+
+		# Wrapped central riser grip
+		var grip := MeshInstance3D.new()
+		var gm := CylinderMesh.new()
+		gm.top_radius = 0.017
+		gm.bottom_radius = 0.017
+		gm.height = 0.20
+		grip.mesh = gm
+		grip.material_override = iron_mat
+		bow.add_child(grip)
+
+		# Upper & lower recurve limbs (sweeping back toward archer along -Z)
+		for sy in [-1.0, 1.0]:
+			var limb1 := MeshInstance3D.new()
+			var m1 := CylinderMesh.new()
+			m1.top_radius = 0.013 if sy > 0.0 else 0.017
+			m1.bottom_radius = 0.017 if sy > 0.0 else 0.013
+			m1.height = 0.38
+			limb1.mesh = m1
+			limb1.position = Vector3(0.0, sy * 0.27, -0.05)
+			limb1.rotation_degrees = Vector3(sy * -16.0, 0.0, 0.0)
+			limb1.material_override = wood_mat
+			bow.add_child(limb1)
+
+			var limb2 := MeshInstance3D.new()
+			var m2 := CylinderMesh.new()
+			m2.top_radius = 0.007 if sy > 0.0 else 0.013
+			m2.bottom_radius = 0.013 if sy > 0.0 else 0.007
+			m2.height = 0.30
+			limb2.mesh = m2
+			limb2.position = Vector3(0.0, sy * 0.56, -0.15)
+			limb2.rotation_degrees = Vector3(sy * -26.0, 0.0, 0.0)
+			limb2.material_override = wood_mat
+			bow.add_child(limb2)
+
+		# Taut bowstring connecting upper & lower tips
+		var bstr := MeshInstance3D.new()
+		var sm := CylinderMesh.new()
+		sm.top_radius = 0.003
+		sm.bottom_radius = 0.003
+		sm.height = 1.32
+		bstr.mesh = sm
+		bstr.position = Vector3(0.0, 0.0, -0.21)
+		bstr.material_override = iron_mat
+		bow.add_child(bstr)
+
+	# 2. Necrotic Broadhead Arrow in Bip01_R_Hand (points forward along -Z of Bip01_R_Hand)
+	if _bip_skel.find_bone("Bip01_R_Hand") >= 0:
+		var ba_r := BoneAttachment3D.new()
+		ba_r.bone_name = "Bip01_R_Hand"
+		_bip_skel.add_child(ba_r)
+		var arrow := Node3D.new()
+		arrow.position = Vector3(3.1, 0.2, 0.0)
+		arrow.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		arrow.scale = Vector3(39.37, 39.37, 39.37)
+		ba_r.add_child(arrow)
+
+		var shaft := MeshInstance3D.new()
+		var shm := CylinderMesh.new()
+		shm.top_radius = 0.006
+		shm.bottom_radius = 0.006
+		shm.height = 0.78
+		shaft.mesh = shm
+		shaft.position = Vector3(0.0, 0.34, 0.0)
+		shaft.material_override = wood_mat
+		arrow.add_child(shaft)
+
+		var head := MeshInstance3D.new()
+		var hm := PrismMesh.new()
+		hm.size = Vector3(0.036, 0.085, 0.012)
+		head.mesh = hm
+		head.position = Vector3(0.0, 0.76, 0.0)
+		var glow_mat := StandardMaterial3D.new()
+		glow_mat.albedo_color = Color(0.28, 1.0, 0.50)
+		glow_mat.emission_enabled = true
+		glow_mat.emission = Color(0.25, 1.0, 0.48)
+		glow_mat.emission_energy_multiplier = 2.6
+		head.material_override = glow_mat
+		arrow.add_child(head)
+		_extra_meshes.append(head)
+		_bip_arrow_node = arrow
+
+	# 3. Leather Quiver + Tattered Ranger Mantle on Bip01_Spine2
+	# In Bip01_Spine2, +X = up along spine, +Y = forward, +Z = left.
+	if _bip_skel.find_bone("Bip01_Spine2") >= 0:
+		var ba_s := BoneAttachment3D.new()
+		ba_s.bone_name = "Bip01_Spine2"
+		_bip_skel.add_child(ba_s)
+		var back_gear := Node3D.new()
+		back_gear.position = Vector3(4.0, -5.2, 0.0) # behind upper thoracic spine
+		back_gear.scale = Vector3(39.37, 39.37, 39.37)
+		ba_s.add_child(back_gear)
+
+		# Diagonal quiver slung across back
+		var quiv := Node3D.new()
+		quiv.rotation_degrees = Vector3(0.0, 0.0, -68.0)
+		back_gear.add_child(quiv)
+		var qbody := MeshInstance3D.new()
+		var qm := CylinderMesh.new()
+		qm.top_radius = 0.055
+		qm.bottom_radius = 0.042
+		qm.height = 0.46
+		qbody.mesh = qm
+		qbody.material_override = wood_mat
+		quiv.add_child(qbody)
+		for fi in range(4):
+			var fa := MeshInstance3D.new()
+			var fm := CylinderMesh.new()
+			fm.top_radius = 0.007
+			fm.bottom_radius = 0.005
+			fm.height = 0.14
+			fa.mesh = fm
+			var ang := fi * 1.57
+			fa.position = Vector3(cos(ang) * 0.024, 0.27, sin(ang) * 0.024)
+			fa.material_override = iron_mat
+			quiv.add_child(fa)
+
+		# Draped tattered cloak strips hanging behind spine
+		for ci in [-1.0, 0.0, 1.0]:
+			var strip := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(0.58 - absf(ci) * 0.08, 0.014, 0.14)
+			strip.mesh = bm
+			strip.position = Vector3(-0.22, -0.04, ci * 0.13)
+			strip.rotation_degrees = Vector3(0.0, 0.0, 8.0)
+			strip.material_override = cloak_mat
+			back_gear.add_child(strip)
+
+
+func _lerp_bip_bone(bone_name: String, target_euler: Vector3, rate: float) -> void:
+	if not _bip_bones.has(bone_name):
+		return
+	var cur: Vector3 = _bip_cur_eulers[bone_name]
+	cur = cur.lerp(target_euler, rate)
+	_bip_cur_eulers[bone_name] = cur
+	var idx: int = _bip_bones[bone_name]
+	var inv_b: Basis = _bip_rest_global_inv[bone_name]
+	var rest_q: Quaternion = _bip_rest_local_q[bone_name]
+	var q_char := Quaternion.from_euler(cur)
+	var axis := q_char.get_axis()
+	var angle := q_char.get_angle()
+	if absf(angle) < 0.0001 or axis.length_squared() < 0.0001:
+		_bip_skel.set_bone_pose_rotation(idx, rest_q)
+		return
+	var local_axis := (inv_b * axis).normalized()
+	_bip_skel.set_bone_pose_rotation(idx, rest_q * Quaternion(local_axis, angle))
+
+
+static func _get_hellhound_tex_set() -> Dictionary:
+	const KEY := "__ember_hellhound"
+	if _tex_cache.has(KEY):
+		return _tex_cache[KEY]
+	var base := "res://models/ember-hellhound-dark-fantasy-demon-hound/textures/Zyklus10_Zeile3_"
+	var d := {
+		"albedo": load(base + "basecolor.jpeg") as Texture2D,
+		"normal": load(base + "normal.jpeg") as Texture2D,
+		"roughness": load(base + "roughness.jpeg") as Texture2D,
+		"ao": load(base + "roughness.jpeg") as Texture2D,
+	}
+	_tex_cache[KEY] = d
+	return d
+
+
+func _setup_quad_skeleton(skel: Skeleton3D) -> void:
+	_quad_skel = skel
+	var names := [
+		"Pelvis", "Spine", "Chest", "Neck", "Head",
+		"FrontLegL", "FrontShinL", "FrontLegR", "FrontShinR",
+		"BackLegL", "BackShinL", "BackLegR", "BackShinR",
+		"Tail1", "Tail2",
+	]
+	for bn in names:
+		var idx := _quad_skel.find_bone(bn)
+		if idx >= 0:
+			_quad_bones[bn] = idx
+			_quad_cur_eulers[bn] = Vector3.ZERO
+
+	if _enemy_shader == null:
+		_enemy_shader = load("res://assets/shaders/enemy_pbr.gdshader") as Shader
+	var ts := _get_hellhound_tex_set()
+	var sm := ShaderMaterial.new()
+	sm.shader = _enemy_shader
+	sm.set_shader_parameter("use_uv_maps", true)
+	sm.set_shader_parameter("albedo_tex", ts.albedo)
+	sm.set_shader_parameter("normal_tex", ts.normal)
+	sm.set_shader_parameter("roughness_tex", ts.roughness)
+	sm.set_shader_parameter("ao_tex", ts.ao)
+	sm.set_shader_parameter("tint", Color(1.08, 0.98, 0.92))
+	sm.set_shader_parameter("normal_strength", 1.45)
+	sm.set_shader_parameter("metallic_val", 0.12)
+	sm.set_shader_parameter("roughness_scale", 0.94)
+	sm.set_shader_parameter("rim_color", Color(0.95, 0.32, 0.08))
+	sm.set_shader_parameter("rim_strength", 0.14)
+	_pbr_mats.append(sm)
+	_apply_mat_to_meshes(_model_root, sm)
+
+
+func _lerp_quad_bone(bone_name: String, target_euler: Vector3, rate: float) -> void:
+	if not _quad_bones.has(bone_name):
+		return
+	var cur: Vector3 = _quad_cur_eulers[bone_name]
+	cur = cur.lerp(target_euler, rate)
+	_quad_cur_eulers[bone_name] = cur
+	_quad_skel.set_bone_pose_rotation(_quad_bones[bone_name], Quaternion.from_euler(cur))
+
+
+func _animate_quad_limbs(delta: float, h_speed: float, aim_yaw_diff: float = 0.0) -> void:
+	var max_spd := maxf(1.5, float(_cfg.speed))
+	var target_blend := clampf(h_speed / max_spd, 0.0, 1.0) if h_speed > 0.15 else 0.0
+	_run_blend = lerpf(_run_blend, target_blend, clampf(delta * 12.0, 0.0, 1.0))
+	# Readable, powerful canine bounding cadence (~1.75 bounds/sec at full sprint)
+	_stride_phase += h_speed * delta * 1.65
+
+	# Fast response so high-amplitude leg swings aren't damped out by low-pass lag
+	var rate := clampf(delta * 26.0, 0.0, 1.0)
+	var ph := _stride_phase
+	var s := sin(ph)
+	var c := cos(ph)
+
+	# Grounded body height (subtle stride rise, deep crouch on telegraph, forward pounce on attack)
+	if _model_root != null:
+		var hop_y := maxf(0.0, s) * 0.038 * _run_blend
+		if state == State.TELEGRAPH:
+			hop_y = -0.11
+		elif state == State.ATTACK:
+			hop_y = 0.09
+		_model_root.position.y = lerpf(_model_root.position.y, hop_y, clampf(delta * 16.0, 0.0, 1.0))
+
+	# Canine coiled-spring spine flexion (arches when legs gather, extends when legs stretch)
+	var spine_x := -s * 0.18 * _run_blend
+	var chest_x := s * 0.12 * _run_blend + sin(_anim_t * 3.0) * 0.03
+	var neck_x := -0.06 - s * 0.08 * _run_blend
+	var head_x := 0.06 + sin(_anim_t * 2.4) * 0.03
+	var head_y := clampf(aim_yaw_diff * 0.55, -0.55, 0.55)
+	if state == State.TELEGRAPH:
+		spine_x = 0.22
+		chest_x = -0.24
+		neck_x = 0.18
+		head_x = -0.08
+		head_y += sin(_anim_t * 28.0) * 0.08 # snarling tremble
+	elif state == State.ATTACK:
+		spine_x = -0.28
+		chest_x = 0.30
+		neck_x = -0.20
+		head_x = 0.18
+	elif state == State.STAGGER:
+		spine_x = -0.22
+		chest_x = -0.20
+		head_x = 0.30
+
+	_lerp_quad_bone("Pelvis", Vector3(spine_x * 0.35, 0.0, c * 0.05 * _run_blend), rate)
+	_lerp_quad_bone("Spine", Vector3(spine_x, 0.0, 0.0), rate)
+	_lerp_quad_bone("Chest", Vector3(chest_x, 0.0, 0.0), rate)
+	_lerp_quad_bone("Neck", Vector3(neck_x, head_y * 0.45, 0.0), rate)
+	_lerp_quad_bone("Head", Vector3(head_x, head_y * 0.55, 0.0), rate)
+
+	# Front Legs: wide reach forward (+1.05 rad) -> sweep back (-0.88 rad) + deep knee/elbow tuck (-1.15 rad)
+	for is_left in [true, false]:
+		var fp := ph + (0.0 if is_left else 0.65)
+		var sf := sin(fp)
+		var cf := cos(fp)
+		var leg_x := (sf * 0.98 + 0.08) * _run_blend
+		var shin_x := -(maxf(0.0, cf) * 1.15 + maxf(0.0, -sf) * 0.35) * _run_blend
+		if state == State.TELEGRAPH:
+			leg_x = 0.42
+			shin_x = -0.78
+		elif state == State.ATTACK:
+			leg_x = 1.12 if is_left else 0.85
+			shin_x = -0.22
+		var suf := "L" if is_left else "R"
+		_lerp_quad_bone("FrontLeg" + suf, Vector3(leg_x, 0.0, 0.0), rate)
+		_lerp_quad_bone("FrontShin" + suf, Vector3(shin_x, 0.0, 0.0), rate)
+
+	# Hind Legs: explosive opposing drive (-0.98 rad push-off -> +0.92 rad gather) + hock bend
+	for is_left in [true, false]:
+		var bp := ph + PI + (0.0 if is_left else 0.65)
+		var sb := sin(bp)
+		var cb := cos(bp)
+		var leg_x := (sb * 0.95 - 0.04) * _run_blend
+		var shin_x := (maxf(0.0, cb) * 0.92 + maxf(0.0, sb) * 0.28) * _run_blend
+		if state == State.TELEGRAPH:
+			leg_x = 0.48
+			shin_x = 0.65
+		elif state == State.ATTACK:
+			leg_x = -0.88
+			shin_x = -0.25
+		var suf := "L" if is_left else "R"
+		_lerp_quad_bone("BackLeg" + suf, Vector3(leg_x, 0.0, 0.0), rate)
+		_lerp_quad_bone("BackShin" + suf, Vector3(shin_x, 0.0, 0.0), rate)
+
+	# Whipping Demon Tail
+	var tail_wag := sin(_anim_t * (9.5 if _run_blend > 0.2 else 4.2))
+	_lerp_quad_bone("Tail1", Vector3(0.08 + s * 0.22 * _run_blend, tail_wag * 0.36, 0.0), rate)
+	_lerp_quad_bone("Tail2", Vector3(0.06, tail_wag * 0.52, 0.0), rate)
+
+
+static func _get_demon_tex_set() -> Dictionary:
+	const KEY := "__black_demon"
+	if _tex_cache.has(KEY):
+		return _tex_cache[KEY]
+	var base := "res://models/black-demon/textures/demon_"
+	var d := {
+		"albedo": load(base + "Albedo.png") as Texture2D,
+		"normal": load(base + "Normal.png") as Texture2D,
+		"roughness": load(base + "Roughness.png") as Texture2D,
+		"ao": load(base + "AO.png") as Texture2D,
+	}
+	_tex_cache[KEY] = d
+	return d
+
+
+static func _get_krovath_tex_set() -> Dictionary:
+	const KEY := "__krovath_pitfiend"
+	if _tex_cache.has(KEY):
+		return _tex_cache[KEY]
+	var base := "res://models/krovath-the-bloodhorn-tyrant/textures/"
+	var d := {
+		"albedo": load(base + "gltf_embedded_0.jpeg") as Texture2D,
+		"normal": load(base + "krovath_Normal.png") as Texture2D,
+		"roughness": load(base + "krovath_Roughness.png") as Texture2D,
+		"ao": load(base + "krovath_AO.png") as Texture2D,
+	}
+	_tex_cache[KEY] = d
+	return d
+
+
+static func _get_malakor_tex_set() -> Dictionary:
+	const KEY := "__malakor_vazkryn"
+	if _tex_cache.has(KEY):
+		return _tex_cache[KEY]
+	var base := "res://models/vazkyrn_nemesis/textures/malakor_"
+	var d := {
+		"albedo": load(base + "BaseColor.jpg") as Texture2D,
+		"normal": load(base + "Normal.jpg") as Texture2D,
+		"roughness": load(base + "Roughness.png") as Texture2D,
+		"ao": load(base + "Roughness.png") as Texture2D,
+		"emissive": load(base + "Emissive.jpg") as Texture2D,
+	}
+	_tex_cache[KEY] = d
+	return d
+
+
+static func _get_fat_imp_tex_set() -> Dictionary:
+	const KEY := "__fat_imp"
+	if _tex_cache.has(KEY):
+		return _tex_cache[KEY]
+	var base := "res://models/fat-imp/textures/DefaultMaterial_"
+	var d := {
+		"albedo": load(base + "Base_color.png") as Texture2D,
+		"normal": load(base + "Normal_OpenGL.png") as Texture2D,
+		"roughness": load(base + "Roughness.png") as Texture2D,
+		"ao": load(base + "Mixed_AO.png") as Texture2D,
+	}
+	_tex_cache[KEY] = d
+	return d
+
+
+func _setup_imp_skeleton(skel: Skeleton3D) -> void:
+	_imp_skel = skel
+	for bn in ["ImpTorso", "ImpHead", "ImpWingL", "ImpWingTipL", "ImpWingR", "ImpWingTipR"]:
+		var idx := _imp_skel.find_bone(bn)
+		if idx >= 0:
+			_imp_bones[bn] = idx
+			_imp_cur_eulers[bn] = Vector3.ZERO
+
+	if _enemy_shader == null:
+		_enemy_shader = load("res://assets/shaders/enemy_pbr.gdshader") as Shader
+	var ts := _get_fat_imp_tex_set()
+	var sm := ShaderMaterial.new()
+	sm.shader = _enemy_shader
+	sm.set_shader_parameter("use_uv_maps", true)
+	sm.set_shader_parameter("albedo_tex", ts.albedo)
+	sm.set_shader_parameter("normal_tex", ts.normal)
+	sm.set_shader_parameter("roughness_tex", ts.roughness)
+	sm.set_shader_parameter("ao_tex", ts.ao)
+	sm.set_shader_parameter("tint", Color(1.06, 0.96, 0.92))
+	sm.set_shader_parameter("normal_strength", 1.35)
+	sm.set_shader_parameter("metallic_val", 0.06)
+	sm.set_shader_parameter("roughness_scale", 0.95)
+	sm.set_shader_parameter("rim_color", Color(0.95, 0.36, 0.14))
+	sm.set_shader_parameter("rim_strength", 0.14)
+	_pbr_mats.append(sm)
+	_apply_mat_to_meshes(_model_root, sm)
+
+
+func _lerp_imp_bone(bone_name: String, target_euler: Vector3, rate: float) -> void:
+	if not _imp_bones.has(bone_name):
+		return
+	var cur: Vector3 = _imp_cur_eulers[bone_name]
+	cur = cur.lerp(target_euler, rate)
+	_imp_cur_eulers[bone_name] = cur
+	_imp_skel.set_bone_pose_rotation(_imp_bones[bone_name], Quaternion.from_euler(cur))
+
+
+func _animate_imp_limbs(delta: float, h_speed: float, aim_yaw_diff: float = 0.0) -> void:
+	var rate := clampf(delta * 20.0, 0.0, 1.0)
+	var flap_spd := 12.5 if (state == State.TELEGRAPH or h_speed > 2.0) else 8.8
+	var flap := sin(_anim_t * flap_spd)
+	var tip_lag := sin(_anim_t * flap_spd - 0.85) # secondary wing-tip whip lag!
+
+	var pitch := -0.14 * clampf(h_speed / 4.0, 0.0, 1.0) + sin(_anim_t * 3.1) * 0.05
+	if state == State.TELEGRAPH:
+		pitch = 0.22 # rear back to spit fireball
+	elif state == State.ATTACK:
+		pitch = -0.32 # lunge forward
+	elif state == State.STAGGER:
+		pitch = 0.35
+
+	var head_yaw := clampf(aim_yaw_diff * 0.55, -0.55, 0.55)
+	_lerp_imp_bone("ImpTorso", Vector3(pitch, 0.0, sin(_anim_t * 2.2) * 0.06), rate)
+	_lerp_imp_bone("ImpHead", Vector3(-pitch * 0.5, head_yaw, 0.0), rate)
+
+	# Smooth 2-stage bat-wing flapping (roll around Z + subtle forward sweep around Y)
+	_lerp_imp_bone("ImpWingL", Vector3(0.0, -flap * 0.24, -flap * 0.62), rate)
+	_lerp_imp_bone("ImpWingTipL", Vector3(0.0, -tip_lag * 0.18, -tip_lag * 0.48), rate)
+	_lerp_imp_bone("ImpWingR", Vector3(0.0, flap * 0.24, flap * 0.62), rate)
+	_lerp_imp_bone("ImpWingTipR", Vector3(0.0, tip_lag * 0.18, tip_lag * 0.48), rate)
+
+
+func _setup_demon_skeleton(skel: Skeleton3D) -> void:
+	_demon_skel = skel
+	var names := [
+		"DemonPelvis", "DemonSpine", "DemonChest", "DemonNeck", "DemonHead",
+		"DemonUpperArmL", "DemonForearmL", "DemonHandL",
+		"DemonUpperArmR", "DemonForearmR", "DemonHandR",
+		"DemonThighL", "DemonShinL", "DemonFootL",
+		"DemonThighR", "DemonShinR", "DemonFootR",
+	]
+	for bn in names:
+		var idx := _demon_skel.find_bone(bn)
+		if idx >= 0:
+			_demon_bones[bn] = idx
+			_demon_cur_eulers[bn] = Vector3.ZERO
+
+	if _enemy_shader == null:
+		_enemy_shader = load("res://assets/shaders/enemy_pbr.gdshader") as Shader
+	var is_krovath := (archetype == Archetype.PIT_FIEND)
+	var is_malakor := (archetype == Archetype.ASHEN_OVERLORD)
+	var ts := _get_malakor_tex_set() if is_malakor else (_get_krovath_tex_set() if is_krovath else _get_demon_tex_set())
+	var sm := ShaderMaterial.new()
+	sm.shader = _enemy_shader
+	sm.set_shader_parameter("use_uv_maps", true)
+	sm.set_shader_parameter("albedo_tex", ts.albedo)
+	sm.set_shader_parameter("normal_tex", ts.normal)
+	sm.set_shader_parameter("roughness_tex", ts.roughness)
+	sm.set_shader_parameter("ao_tex", ts.ao)
+	if is_malakor:
+		sm.set_shader_parameter("tint", Color(1.08, 1.02, 1.12))
+		sm.set_shader_parameter("normal_strength", 1.50)
+		sm.set_shader_parameter("metallic_val", 0.28)
+		sm.set_shader_parameter("roughness_scale", 0.88)
+		sm.set_shader_parameter("rim_color", Color(0.75, 0.30, 1.0))
+		sm.set_shader_parameter("rim_strength", 0.18)
+		sm.set_shader_parameter("use_emissive_map", true)
+		sm.set_shader_parameter("emissive_tex", ts.emissive)
+		sm.set_shader_parameter("emissive_strength", 2.4)
+	elif is_krovath:
+		sm.set_shader_parameter("tint", Color(1.06, 0.96, 0.94))
+		sm.set_shader_parameter("normal_strength", 1.50)
+		sm.set_shader_parameter("metallic_val", 0.16)
+		sm.set_shader_parameter("roughness_scale", 0.92)
+		sm.set_shader_parameter("rim_color", Color(1.0, 0.32, 0.08))
+		sm.set_shader_parameter("rim_strength", 0.16)
+	else:
+		# Subtle lift so obsidian-black skin reads crisply in dark torchlit crypts
+		sm.set_shader_parameter("tint", Color(1.35, 1.28, 1.32))
+		sm.set_shader_parameter("normal_strength", 1.55)
+		sm.set_shader_parameter("metallic_val", 0.14)
+		sm.set_shader_parameter("roughness_scale", 0.90)
+		sm.set_shader_parameter("rim_color", Color(0.85, 0.28, 0.16))
+		sm.set_shader_parameter("rim_strength", 0.18)
+	_pbr_mats.append(sm)
+	_apply_mat_to_meshes(_model_root, sm)
+
+
+func _lerp_demon_bone(bone_name: String, target_euler: Vector3, rate: float) -> void:
+	if not _demon_bones.has(bone_name):
+		return
+	var cur: Vector3 = _demon_cur_eulers[bone_name]
+	cur = cur.lerp(target_euler, rate)
+	_demon_cur_eulers[bone_name] = cur
+	_demon_skel.set_bone_pose_rotation(_demon_bones[bone_name], Quaternion.from_euler(cur))
+
+
+func _animate_demon_limbs(delta: float, h_speed: float, aim_yaw_diff: float = 0.0) -> void:
+	var max_spd := maxf(1.2, float(_cfg.speed))
+	var target_blend := clampf(h_speed / max_spd, 0.0, 1.0) if h_speed > 0.15 else 0.0
+	_run_blend = lerpf(_run_blend, target_blend, clampf(delta * 10.0, 0.0, 1.0))
+	_stride_phase += h_speed * delta * 1.45 # Heavy, lumbering monster stomp
+
+	var rate := clampf(delta * 16.0, 0.0, 1.0)
+	var ph := _stride_phase
+	var s := sin(ph)
+	var c := cos(ph)
+
+	# Weighty stomping bob & lateral lumbering sway
+	if _model_root != null:
+		var bob_y := (absf(s) - 0.35) * 0.055 * _run_blend
+		var sway_x := c * 0.055 * _run_blend
+		_model_root.position.y = lerpf(_model_root.position.y, bob_y, rate)
+		_model_root.position.x = lerpf(_model_root.position.x, sway_x, rate)
+
+	# Hulking hunched torso + roar/windup lean + smash follow-through
+	var hunch := -0.14 - 0.12 * _run_blend + sin(_anim_t * 1.9) * 0.025
+	var spine_yaw := s * 0.18 * _run_blend
+	var spine_roll := c * 0.08 * _run_blend
+	if state == State.TELEGRAPH:
+		var wt := clampf(1.0 - _state_timer / maxf(0.05, _telegraph_total), 0.0, 1.0)
+		hunch = lerpf(-0.10, 0.24, wt) # rear back for massive two-handed smash
+		spine_yaw = 0.0
+	elif state == State.ATTACK:
+		hunch = -0.44 # slam forward!
+		spine_yaw = 0.0
+	elif state == State.STAGGER:
+		hunch = 0.26
+
+	var head_yaw := clampf(aim_yaw_diff * 0.55, -0.55, 0.55)
+	_lerp_demon_bone("DemonPelvis", Vector3(0.0, -s * 0.08 * _run_blend, -spine_roll * 0.4), rate)
+	_lerp_demon_bone("DemonSpine", Vector3(hunch * 0.55, spine_yaw * 0.5, spine_roll * 0.5), rate)
+	_lerp_demon_bone("DemonChest", Vector3(hunch * 0.55, spine_yaw * 0.5, spine_roll * 0.5), rate)
+	_lerp_demon_bone("DemonNeck", Vector3(-hunch * 0.35, head_yaw * 0.4, 0.0), rate)
+	_lerp_demon_bone("DemonHead", Vector3(-hunch * 0.45, head_yaw * 0.6, sin(_anim_t * 1.7) * 0.04), rate)
+
+	# Heavy 3-joint stomping legs (+X swings thigh forward, -X bends knee backward)
+	for is_left in [true, false]:
+		var lp := ph + (0.0 if is_left else PI)
+		var sl := sin(lp)
+		var cl := cos(lp)
+		var thigh_x := (sl * 0.58 + 0.08) * _run_blend
+		var shin_x := -(maxf(0.0, cl) * 0.72 + maxf(0.0, -sl) * 0.22 + 0.10) * _run_blend
+		var foot_x := clampf(-(thigh_x + shin_x), -0.35, 0.35)
+		var suf := "L" if is_left else "R"
+		_lerp_demon_bone("DemonThigh" + suf, Vector3(thigh_x, 0.0, 0.0), rate)
+		_lerp_demon_bone("DemonShin" + suf, Vector3(shin_x, 0.0, 0.0), rate)
+		_lerp_demon_bone("DemonFoot" + suf, Vector3(foot_x, 0.0, 0.0), rate)
+
+	# Massive Brawler Arms (relax A-pose downward into hulking stance, raise high for overhead smash)
+	for is_left in [true, false]:
+		var side := -1.0 if is_left else 1.0
+		var swing := (s if is_left else -s) * 0.52 * _run_blend
+		var arm_x := 0.22 + swing
+		var arm_y := -side * 0.14
+		var arm_z := -side * 0.26 # pull down from A-pose toward ribs
+		var fore_x := 0.55 + maxf(0.0, swing) * 0.25
+		if state == State.TELEGRAPH:
+			var wt := clampf(1.0 - _state_timer / maxf(0.05, _telegraph_total), 0.0, 1.0)
+			arm_x = lerpf(0.45, 2.35, wt) # hoist both claws high overhead!
+			arm_z = lerpf(-side * 0.20, side * 0.12, wt)
+			fore_x = lerpf(0.55, 0.75, wt)
+		elif state == State.ATTACK:
+			arm_x = 0.65 # smash down hard in front!
+			arm_z = -side * 0.36
+			fore_x = 0.25
+		elif state == State.STAGGER:
+			arm_x = -0.35
+			arm_z = side * 0.28
+			fore_x = 0.30
+		var suf := "L" if is_left else "R"
+		_lerp_demon_bone("DemonUpperArm" + suf, Vector3(arm_x, arm_y, arm_z), rate)
+		_lerp_demon_bone("DemonForearm" + suf, Vector3(fore_x, 0.0, 0.0), rate)
 
 
 static func _get_tex_set(folder: String) -> Dictionary:
@@ -224,36 +1057,122 @@ func _make_pbr_mat(folder: String, tint: Color, uv_s: float, nrm_s: float, met: 
 	return sm
 
 
+static func _get_abbadon_tex_set(prefix: String) -> Dictionary:
+	var key := "__abbadon_" + prefix
+	if _tex_cache.has(key):
+		return _tex_cache[key]
+	var base := "res://models/abbadon-the-destroyer/textures/" + prefix
+	var d := {
+		"albedo": load(base + "_BaseColor.tga.png") as Texture2D,
+		"normal": load(base + "_Normal.tga.png") as Texture2D,
+		"roughness": load(base + "_Roughness.tga.png") as Texture2D,
+		"ao": load(base + "_Ambient.tga.png") as Texture2D,
+	}
+	_tex_cache[key] = d
+	return d
+
+
+func _make_abbadon_uv_mat(prefix: String, tint: Color, nrm_s: float, rgh_s: float, rim_col: Color) -> ShaderMaterial:
+	if _enemy_shader == null:
+		_enemy_shader = load("res://assets/shaders/enemy_pbr.gdshader") as Shader
+	var sm := ShaderMaterial.new()
+	sm.shader = _enemy_shader
+	var ts := _get_abbadon_tex_set(prefix)
+	sm.set_shader_parameter("use_uv_maps", true)
+	sm.set_shader_parameter("albedo_tex", ts.albedo)
+	sm.set_shader_parameter("normal_tex", ts.normal)
+	sm.set_shader_parameter("roughness_tex", ts.roughness)
+	sm.set_shader_parameter("ao_tex", ts.ao)
+	sm.set_shader_parameter("tint", tint)
+	sm.set_shader_parameter("normal_strength", nrm_s)
+	sm.set_shader_parameter("metallic_val", 0.0)
+	sm.set_shader_parameter("roughness_scale", rgh_s)
+	sm.set_shader_parameter("rim_color", rim_col)
+	sm.set_shader_parameter("rim_strength", 0.08)
+	_pbr_mats.append(sm)
+	return sm
+
+
 func _apply_enemy_pbr_recursive(node: Node) -> void:
 	if node is MeshInstance3D and node.mesh != null:
 		var orig: Material = node.mesh.surface_get_material(0)
 		var mname: String = orig.resource_name if orig else ""
 		var sm: ShaderMaterial = null
-		match mname:
-			"Bone", "SpikesBone":
-				sm = _make_pbr_mat("aged_bone", Color(1.05, 1.02, 0.96), 2.4, 1.45, 0.0, 0.95, Color(0.55, 0.48, 0.38))
-			"ImpHorn", "DemonHorn":
-				sm = _make_pbr_mat("aged_bone", Color(0.28, 0.22, 0.20), 2.2, 1.55, 0.12, 0.72, Color(0.45, 0.25, 0.20))
-			"DarkIron", "ShackleIron":
-				sm = _make_pbr_mat("tarnished_iron", Color(0.82, 0.84, 0.90), 2.6, 1.35, 0.85, 0.90, Color(0.52, 0.56, 0.65))
-			"SteelBlade":
-				sm = _make_pbr_mat("tarnished_iron", Color(1.25, 1.28, 1.35), 2.8, 1.05, 0.94, 0.62, Color(0.75, 0.80, 0.88))
-			"TatteredCloth":
-				sm = _make_pbr_mat("tattered_cloth", Color(1.10, 0.48, 0.44), 3.2, 1.35, 0.0, 1.05, Color(0.42, 0.22, 0.20))
-			"DarkCloak":
-				sm = _make_pbr_mat("tattered_cloth", Color(0.62, 0.82, 0.74), 2.8, 1.40, 0.0, 1.05, Color(0.28, 0.42, 0.36))
-			"BowWood":
-				sm = _make_pbr_mat("aged_bone", Color(0.52, 0.34, 0.20), 2.8, 1.25, 0.0, 0.85, Color(0.42, 0.30, 0.18))
-			"GraniteFlesh":
-				sm = _make_pbr_mat("granite_flesh", Color(1.08, 1.04, 1.00), 1.35, 1.85, 0.06, 1.02, Color(0.55, 0.38, 0.26))
-			"FlayedHide":
-				sm = _make_pbr_mat("demon_hide", Color(0.95, 0.75, 0.72), 2.2, 1.65, 0.04, 0.86, Color(0.55, 0.22, 0.18))
-			"ImpSkin", "FiendHide":
-				sm = _make_pbr_mat("demon_hide", Color(1.18, 0.88, 0.82), 1.75, 1.60, 0.08, 0.82, Color(0.68, 0.26, 0.14))
-			"WingMembrane":
-				sm = _make_pbr_mat("demon_hide", Color(0.58, 0.34, 0.38), 1.6, 1.40, 0.0, 0.92, Color(0.48, 0.18, 0.22))
-			"ObsidianArmor":
-				sm = _make_pbr_mat("obsidian_plate", Color(1.10, 1.05, 1.22), 1.8, 1.55, 0.82, 0.78, Color(0.55, 0.35, 0.65))
+		var is_horror_skel := (archetype == Archetype.SKELETON_WARRIOR)
+		if is_horror_skel:
+			match mname:
+				"Bone", "SpikesBone":
+					sm = _make_pbr_mat("aged_bone", Color(0.84, 0.78, 0.68), 3.0, 1.75, 0.0, 1.05, Color(0.32, 0.28, 0.24))
+					sm.set_shader_parameter("rim_strength", 0.07)
+					sm.set_shader_parameter("vertex_ao_strength", 1.0)
+					sm.set_shader_parameter("cavity_color", Color(0.032, 0.022, 0.015))
+					sm.set_shader_parameter("grime_color", Color(0.062, 0.050, 0.036))
+					sm.set_shader_parameter("ridge_highlight", 0.28)
+					sm.set_shader_parameter("mottle_strength", 0.72)
+				"DarkCavity":
+					sm = _make_pbr_mat("aged_bone", Color(0.010, 0.008, 0.007), 1.0, 0.15, 0.0, 1.6, Color(0.0, 0.0, 0.0))
+					sm.set_shader_parameter("rim_strength", 0.0)
+				"DarkIron", "ShackleIron":
+					sm = _make_pbr_mat("tarnished_iron", Color(0.56, 0.49, 0.44), 3.0, 1.65, 0.80, 1.08, Color(0.34, 0.30, 0.28))
+					sm.set_shader_parameter("rim_strength", 0.09)
+					sm.set_shader_parameter("vertex_ao_strength", 1.0)
+					sm.set_shader_parameter("cavity_color", Color(0.14, 0.052, 0.022))
+					sm.set_shader_parameter("grime_color", Color(0.06, 0.042, 0.028))
+					sm.set_shader_parameter("ridge_highlight", 0.36)
+					sm.set_shader_parameter("mottle_strength", 0.45)
+				"SteelBlade":
+					sm = _make_pbr_mat("tarnished_iron", Color(0.92, 0.90, 0.88), 3.2, 1.35, 0.92, 0.74, Color(0.45, 0.46, 0.50))
+					sm.set_shader_parameter("rim_strength", 0.12)
+					sm.set_shader_parameter("vertex_ao_strength", 1.0)
+					sm.set_shader_parameter("cavity_color", Color(0.16, 0.062, 0.028))
+					sm.set_shader_parameter("ridge_highlight", 0.40)
+				"AgedWood":
+					sm = _make_pbr_mat("aged_bone", Color(0.40, 0.27, 0.17), 3.4, 1.65, 0.0, 1.15, Color(0.24, 0.18, 0.12))
+					sm.set_shader_parameter("rim_strength", 0.06)
+					sm.set_shader_parameter("vertex_ao_strength", 1.0)
+					sm.set_shader_parameter("cavity_color", Color(0.04, 0.025, 0.015))
+					sm.set_shader_parameter("mottle_strength", 0.55)
+				"TatteredCloth":
+					sm = _make_pbr_mat("tattered_cloth", Color(0.66, 0.26, 0.22), 3.8, 1.55, 0.0, 1.20, Color(0.24, 0.12, 0.10))
+					sm.set_shader_parameter("rim_strength", 0.05)
+					sm.set_shader_parameter("vertex_ao_strength", 1.0)
+					sm.set_shader_parameter("cavity_color", Color(0.03, 0.018, 0.015))
+					sm.set_shader_parameter("grime_color", Color(0.045, 0.038, 0.032))
+					sm.set_shader_parameter("mottle_strength", 0.60)
+		if sm == null and not is_horror_skel:
+			match mname:
+				"Bone", "SpikesBone":
+					sm = _make_pbr_mat("aged_bone", Color(1.05, 1.02, 0.96), 2.4, 1.45, 0.0, 0.95, Color(0.55, 0.48, 0.38))
+				"ImpHorn", "DemonHorn":
+					sm = _make_pbr_mat("aged_bone", Color(0.28, 0.22, 0.20), 2.2, 1.55, 0.12, 0.72, Color(0.45, 0.25, 0.20))
+				"DarkIron", "ShackleIron":
+					sm = _make_pbr_mat("tarnished_iron", Color(0.82, 0.84, 0.90), 2.6, 1.35, 0.85, 0.90, Color(0.52, 0.56, 0.65))
+				"SteelBlade":
+					sm = _make_pbr_mat("tarnished_iron", Color(1.25, 1.28, 1.35), 2.8, 1.05, 0.94, 0.62, Color(0.75, 0.80, 0.88))
+				"TatteredCloth":
+					sm = _make_pbr_mat("tattered_cloth", Color(1.10, 0.48, 0.44), 3.2, 1.35, 0.0, 1.05, Color(0.42, 0.22, 0.20))
+				"DarkCloak":
+					sm = _make_pbr_mat("tattered_cloth", Color(0.62, 0.82, 0.74), 2.8, 1.40, 0.0, 1.05, Color(0.28, 0.42, 0.36))
+				"BowWood":
+					sm = _make_pbr_mat("aged_bone", Color(0.52, 0.34, 0.20), 2.8, 1.25, 0.0, 0.85, Color(0.42, 0.30, 0.18))
+				"GraniteFlesh":
+					sm = _make_pbr_mat("granite_flesh", Color(1.08, 1.04, 1.00), 1.35, 1.85, 0.06, 1.02, Color(0.55, 0.38, 0.26))
+				"FlayedHide":
+					sm = _make_pbr_mat("demon_hide", Color(0.95, 0.75, 0.72), 2.2, 1.65, 0.04, 0.86, Color(0.55, 0.22, 0.18))
+				"ImpSkin", "FiendHide":
+					sm = _make_pbr_mat("demon_hide", Color(1.18, 0.88, 0.82), 1.75, 1.60, 0.08, 0.82, Color(0.68, 0.26, 0.14))
+				"WingMembrane":
+					sm = _make_pbr_mat("demon_hide", Color(0.58, 0.34, 0.38), 1.6, 1.40, 0.0, 0.92, Color(0.48, 0.18, 0.22))
+				"ObsidianArmor":
+					sm = _make_pbr_mat("obsidian_plate", Color(1.10, 1.05, 1.22), 1.8, 1.55, 0.82, 0.78, Color(0.55, 0.35, 0.65))
+				"AB_Skull_Body":
+					sm = _make_abbadon_uv_mat("AB_Skull_Body_low", Color(0.95, 0.90, 0.86), 1.35, 1.02, Color(0.52, 0.18, 0.16))
+				"AB_Spine":
+					sm = _make_abbadon_uv_mat("AB_Spinne_low", Color(0.92, 0.88, 0.84), 1.35, 1.02, Color(0.48, 0.16, 0.14))
+				"AB_Rib_Pelvis":
+					sm = _make_abbadon_uv_mat("AB_Rib_Pelvis_low", Color(0.94, 0.89, 0.84), 1.35, 1.02, Color(0.48, 0.16, 0.14))
+				"AB_Cloth_Hand":
+					sm = _make_abbadon_uv_mat("AB_Cloth_Hand_low", Color(0.88, 0.76, 0.78), 1.30, 1.08, Color(0.46, 0.14, 0.16))
 		if sm != null:
 			node.material_override = sm
 		else:
@@ -454,6 +1373,10 @@ func _die_explode(floor_pos: Vector3) -> void:
 func _die_burn_ash(floor_pos: Vector3, h: float) -> void:
 	var dur := 1.85 if is_boss else 1.35
 	_set_death_shader(1, 0.0, floor_pos, Color(1.0, 0.42, 0.06))
+	if _bip_ap != null and _bip_ap.has_animation("Take 001"):
+		_bip_ap.play("Take 001")
+		_bip_ap.seek(0.0, true)
+		_bip_ap.speed_scale = 1.45
 	if combat_audio:
 		combat_audio.play_3d("death_burn", floor_pos, 0.10, 1.5 if is_boss else -1.0)
 	if combat_manager:
@@ -461,8 +1384,9 @@ func _die_burn_ash(floor_pos: Vector3, h: float) -> void:
 
 	var tw := create_tween()
 	tw.tween_method(_set_death_progress, 0.0, 1.0, dur).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
-	tw.parallel().tween_property(_model_root, "rotation:y", _model_root.rotation.y + randf_range(-0.45, 0.45), dur * 0.65)
-	tw.parallel().tween_property(_model_root, "rotation:x", -0.18, dur * 0.55)
+	if _bip_ap == null:
+		tw.parallel().tween_property(_model_root, "rotation:y", _model_root.rotation.y + randf_range(-0.45, 0.45), dur * 0.65)
+		tw.parallel().tween_property(_model_root, "rotation:x", -0.18, dur * 0.55)
 	var hide_tw := create_tween()
 	hide_tw.tween_interval(dur * 0.32)
 	hide_tw.tween_callback(_hide_extra_meshes)
@@ -474,6 +1398,10 @@ func _die_melt(floor_pos: Vector3) -> void:
 	var is_demonic := (archetype == Archetype.FLOATING_IMP or archetype == Archetype.PIT_FIEND or archetype == Archetype.ASHEN_OVERLORD)
 	var melt_col := Color(1.0, 0.34, 0.05) if is_demonic else Color(0.24, 0.92, 0.32)
 	_set_death_shader(2, 0.0, floor_pos, melt_col)
+	if _bip_ap != null and _bip_ap.has_animation("Take 001"):
+		_bip_ap.play("Take 001")
+		_bip_ap.seek(0.0, true)
+		_bip_ap.speed_scale = 1.25
 	if combat_audio:
 		combat_audio.play_3d("death_melt", floor_pos, 0.10, 1.5 if is_boss else -1.0)
 	if combat_manager:
@@ -598,6 +1526,19 @@ func _physics_process(delta: float) -> void:
 			move_dir = _apply_separation(move_dir)
 			if move_dir.length_squared() > 0.001:
 				move_dir = move_dir.normalized()
+
+			# Keep bosses leashed inside their arena chamber so they never chase into approach hallways
+			if is_boss:
+				const BOSS_ARENA_RADIUS := 9.2
+				var from_origin := Vector3(global_position.x - _boss_origin.x, 0.0, global_position.z - _boss_origin.z)
+				var origin_dist := from_origin.length()
+				if origin_dist > BOSS_ARENA_RADIUS:
+					var out_dir := from_origin / origin_dist
+					var outward := move_dir.dot(out_dir)
+					if outward > 0.0:
+						move_dir -= out_dir * outward
+					if origin_dist > BOSS_ARENA_RADIUS + 0.8:
+						move_dir = (-out_dir * 0.75 + move_dir * 0.25).normalized()
 
 			# Avoid walking into lava or solid walls
 			if dungeon and not is_flying:
@@ -894,7 +1835,186 @@ func _animate_articulated_leg(leg: Node3D, knee: Node3D, foot: Node3D, phase: fl
 		foot.rotation.x = lerpf(foot.rotation.x, foot_t, rate)
 
 
+func _animate_bip01_limbs(delta: float, h_speed: float, aim_yaw_diff: float = 0.0) -> void:
+	var max_spd := maxf(1.5, float(_cfg.speed))
+	var target_blend := clampf(h_speed / max_spd, 0.0, 1.0) if h_speed > 0.15 else 0.0
+	_run_blend = lerpf(_run_blend, target_blend, clampf(delta * 10.0, 0.0, 1.0))
+	_stride_phase += h_speed * delta * 2.05
+
+	var s := sin(_stride_phase)
+	var c := cos(_stride_phase)
+	var rate := clampf(delta * 14.0, 0.0, 1.0)
+
+	# Full-body vertical stride bob & subtle lateral sway around grounded _bip_base_y
+	if _model_root != null:
+		var bob_y := (absf(s) - 0.35) * 0.062 * _run_blend
+		var sway_x := c * 0.032 * _run_blend
+		_model_root.position.y = lerpf(_model_root.position.y, _bip_base_y + bob_y, rate)
+		_model_root.position.x = lerpf(_model_root.position.x, sway_x, rate)
+
+	var is_archer := (archetype == Archetype.BONE_ARCHER)
+
+	# 1. Spine, Neck & Head
+	var hunch := (0.08 + 0.08 * _run_blend if is_archer else 0.10 + 0.07 * _run_blend) + sin(_anim_t * 2.1) * 0.015
+	var spine_yaw := -s * 0.14 * _run_blend
+	if is_archer:
+		if state == State.TELEGRAPH:
+			var draw_t := clampf(1.0 - _state_timer / maxf(0.05, _telegraph_total), 0.0, 1.0)
+			hunch = 0.05
+			# Negative Y yaw turns LEFT shoulder FORWARD (+Z) toward target and RIGHT shoulder BACK (-Z)
+			spine_yaw = lerpf(-0.28, -0.64, draw_t)
+		elif state == State.ATTACK:
+			hunch = 0.08
+			spine_yaw = -0.48
+		elif state == State.STAGGER:
+			hunch = -0.18
+			spine_yaw = 0.22
+	else:
+		if state == State.TELEGRAPH:
+			var wt := clampf(1.0 - _state_timer / maxf(0.05, _telegraph_total), 0.0, 1.0)
+			hunch = lerpf(0.08, -0.08, wt)
+			spine_yaw = lerpf(0.0, -0.38, wt)
+		elif state == State.ATTACK:
+			hunch = 0.24
+			spine_yaw = 0.44
+		elif state == State.STAGGER:
+			hunch = -0.18
+			spine_yaw = -0.22
+
+	var head_pitch := -hunch * 0.60
+	var head_yaw := -spine_yaw * (0.85 if is_archer else 0.45)
+	if player != null and state != State.DORMANT:
+		var dy := clampf((player.global_position.y + 1.3 - (global_position.y + float(_cfg.height) * 0.8)) * 0.12, -0.30, 0.30)
+		head_pitch -= dy
+		head_yaw += clampf(aim_yaw_diff * 0.55, -0.50, 0.50)
+
+	_lerp_bip_bone("Bip01_Pelvis", Vector3(0.04 * _run_blend, s * 0.08 * _run_blend, s * 0.04 * _run_blend), rate)
+	_lerp_bip_bone("Bip01_Spine", Vector3(hunch * 0.45, spine_yaw * 0.35, 0.02), rate)
+	_lerp_bip_bone("Bip01_Spine1", Vector3(hunch * 0.55, spine_yaw * 0.35, 0.0), rate)
+	_lerp_bip_bone("Bip01_Spine2", Vector3(hunch * 0.65, spine_yaw * 0.30, 0.0), rate)
+	_lerp_bip_bone("Bip01_Neck1", Vector3(-hunch * 0.50, head_yaw * 0.35, 0.04), rate)
+	_lerp_bip_bone("Bip01_Head1", Vector3(head_pitch, head_yaw * 0.65, (0.04 if is_archer else 0.12) + sin(_anim_t * 1.85) * 0.04), rate)
+
+	# 2. Articulated 3-joint Legs (blended between combat stance and running cycle)
+	for is_left in [true, false]:
+		var p := _stride_phase + (0.0 if is_left else PI)
+		var sp := sin(p)
+		var cp := cos(p)
+		var hip_run := sp * 0.62 + 0.08
+		var knee_run := maxf(0.0, cp) * 0.85 + maxf(0.0, -sp) * 0.22 + 0.14
+		var foot_run := clampf(hip_run - knee_run, -0.35, 0.35)
+
+		var hip_idle := (0.28 if is_left else -0.22) if is_archer else (0.22 if is_left else -0.14)
+		var knee_idle := 0.26 if is_left else 0.22
+		var foot_idle := -0.04 if is_left else -0.18
+
+		var hip_t := lerpf(hip_idle, hip_run, _run_blend)
+		var knee_t := lerpf(knee_idle, knee_run, _run_blend)
+		var foot_t := lerpf(foot_idle, foot_run, _run_blend)
+
+		var pre := "Bip01_L_" if is_left else "Bip01_R_"
+		_lerp_bip_bone(pre + "Thigh", Vector3(-hip_t, (0.08 if is_left else -0.10) * (1.0 - _run_blend), 0.0), rate)
+		_lerp_bip_bone(pre + "Calf", Vector3(knee_t, 0.0, 0.0), rate)
+		_lerp_bip_bone(pre + "Foot", Vector3(foot_t, 0.0, 0.0), rate)
+
+	if is_archer:
+		# 3A. Archer Bow Arm (Left) + Draw Arm (Right)
+		var l_arm := Vector3(-0.48 + s * 0.16 * _run_blend, -0.26, -0.34)
+		var l_fore := Vector3(-0.28, -0.12, 0.0)
+		var r_arm := Vector3(-0.28 - s * 0.20 * _run_blend, 0.12, 0.26)
+		var r_fore := Vector3(-0.42, 0.22, 0.0)
+		if state == State.TELEGRAPH:
+			var draw_t := clampf(1.0 - _state_timer / maxf(0.05, _telegraph_total), 0.0, 1.0)
+			# Extend left bow arm straight forward (+Z) at shoulder/eye level
+			l_arm = Vector3(-1.64, -0.14, -0.56)
+			l_fore = Vector3(-0.06, 0.0, 0.0)
+			# Pull right draw hand back to cheek/jaw along horizontal firing line
+			r_arm = Vector3(lerpf(-0.92, -1.18, draw_t), lerpf(-0.18, -0.78, draw_t), lerpf(0.28, 0.48, draw_t))
+			r_fore = Vector3(lerpf(-0.55, -0.75, draw_t), lerpf(0.45, 1.38, draw_t), 0.0)
+		elif state == State.ATTACK:
+			# Snappy release follow-through
+			l_arm = Vector3(-1.68, -0.10, -0.54)
+			l_fore = Vector3(-0.04, 0.0, 0.0)
+			r_arm = Vector3(-1.08, -0.96, 0.56)
+			r_fore = Vector3(-0.68, 1.10, 0.0)
+		elif state == State.STAGGER:
+			l_arm = Vector3(-0.40, 0.25, -0.30)
+			l_fore = Vector3(-0.30, -0.25, 0.0)
+			r_arm = Vector3(-0.85, -0.45, 0.20)
+			r_fore = Vector3(-0.25, 0.10, 0.0)
+
+		_lerp_bip_bone("Bip01_L_UpperArm", l_arm, rate)
+		_lerp_bip_bone("Bip01_L_Forearm", l_fore, rate)
+		_lerp_bip_bone("Bip01_R_UpperArm", r_arm, rate)
+		_lerp_bip_bone("Bip01_R_Forearm", r_fore, rate)
+
+		# Align bow stave upright facing forward toward target, and aim arrow straight from draw hand to bow
+		var enemy_fwd := -global_transform.basis.z.normalized()
+		if _bip_bow_node != null:
+			var bow_up := (Vector3.UP + global_transform.basis.x * 0.18).normalized()
+			var bow_z := enemy_fwd
+			var bow_x := bow_up.cross(bow_z).normalized()
+			bow_up = bow_z.cross(bow_x).normalized()
+			var target_basis := Basis(bow_x, bow_up, bow_z)
+			_bip_bow_node.global_basis = target_basis.scaled(Vector3.ONE)
+		if _bip_arrow_node != null:
+			_bip_arrow_node.visible = (state != State.ATTACK)
+			if _bip_arrow_node.visible:
+				var aim_dir := enemy_fwd
+				if state == State.TELEGRAPH and _bip_bow_node != null:
+					var to_bow := _bip_bow_node.global_position - _bip_arrow_node.global_position
+					if to_bow.length() > 0.12:
+						aim_dir = to_bow.normalized()
+				# Arrow mesh points along its local +Y axis
+				var arr_y := aim_dir
+				var ref_up := Vector3.UP if absf(arr_y.y) < 0.95 else Vector3.RIGHT
+				var arr_x := ref_up.cross(arr_y).normalized()
+				var arr_z := arr_x.cross(arr_y).normalized()
+				_bip_arrow_node.global_basis = Basis(arr_x, arr_y, arr_z)
+	else:
+		# 3B. Warrior Sword Arm (Right) + Shield Arm (Left)
+		var r_arm := Vector3(-0.38 - s * 0.38 * _run_blend, -0.18, -0.16)
+		var r_fore := Vector3(-0.52 + s * 0.16 * _run_blend, 0.22, 0.0)
+		if state == State.TELEGRAPH:
+			var wt := clampf(1.0 - _state_timer / maxf(0.05, _telegraph_total), 0.0, 1.0)
+			r_arm = Vector3(lerpf(-0.38, -2.15, wt), lerpf(-0.18, -0.45, wt), lerpf(-0.16, 0.25, wt))
+			r_fore = Vector3(lerpf(-0.52, -0.78, wt), 0.22, 0.0)
+		elif state == State.ATTACK:
+			r_arm = Vector3(0.24, 0.54, -0.25)
+			r_fore = Vector3(-0.18, 0.22, 0.0)
+		elif state == State.STAGGER:
+			r_arm = Vector3(-0.85, -0.45, 0.20)
+			r_fore = Vector3(-0.25, 0.10, 0.0)
+
+		_lerp_bip_bone("Bip01_R_UpperArm", r_arm, rate)
+		_lerp_bip_bone("Bip01_R_Forearm", r_fore, rate)
+
+		var l_arm := Vector3(-0.52 + s * 0.18 * _run_blend, 0.34, 0.22)
+		var l_fore := Vector3(-0.78, -0.68, 0.0)
+		if state == State.TELEGRAPH:
+			l_arm = Vector3(-0.68, 0.42, 0.24)
+			l_fore = Vector3(-0.82, -0.85, 0.0)
+		elif state == State.STAGGER:
+			l_arm = Vector3(-0.40, -0.25, 0.30)
+			l_fore = Vector3(-0.30, -0.25, 0.0)
+
+		_lerp_bip_bone("Bip01_L_UpperArm", l_arm, rate)
+		_lerp_bip_bone("Bip01_L_Forearm", l_fore, rate)
+
+
 func _animate_limbs(delta: float, h_speed: float, aim_yaw_diff: float = 0.0) -> void:
+	if _bip_skel != null:
+		_animate_bip01_limbs(delta, h_speed, aim_yaw_diff)
+		return
+	if _quad_skel != null:
+		_animate_quad_limbs(delta, h_speed, aim_yaw_diff)
+		return
+	if _demon_skel != null:
+		_animate_demon_limbs(delta, h_speed, aim_yaw_diff)
+		return
+	if _imp_skel != null:
+		_animate_imp_limbs(delta, h_speed, aim_yaw_diff)
+		return
 	var max_spd := maxf(1.5, float(_cfg.speed))
 	var target_blend := clampf(h_speed / max_spd, 0.0, 1.0) if h_speed > 0.15 else 0.0
 	_run_blend = lerpf(_run_blend, target_blend, clampf(delta * 10.0, 0.0, 1.0))
@@ -915,16 +2035,106 @@ func _animate_limbs(delta: float, h_speed: float, aim_yaw_diff: float = 0.0) -> 
 
 	# Full-body vertical stride bob & lateral weight shift for grounded enemies
 	if _model_root != null and not bool(_cfg.flying):
-		var bob_amp := 0.068 if archetype == Archetype.BONE_ARCHER else 0.035
+		var bob_amp := 0.068 if (archetype == Archetype.BONE_ARCHER or archetype == Archetype.SKELETON_WARRIOR) else 0.035
 		var bob_y := (absf(sin(_stride_phase)) - 0.35) * bob_amp * _run_blend
 		if archetype == Archetype.BONE_ARCHER and (state == State.TELEGRAPH or state == State.ATTACK):
 			bob_y -= 0.042
-		var sway_x := cos(_stride_phase) * 0.030 * _run_blend if archetype == Archetype.BONE_ARCHER else 0.0
+		var sway_x := cos(_stride_phase) * (0.036 if archetype == Archetype.SKELETON_WARRIOR else 0.030) * _run_blend if (archetype == Archetype.BONE_ARCHER or archetype == Archetype.SKELETON_WARRIOR) else 0.0
 		_model_root.position.y = lerpf(_model_root.position.y, bob_y, clampf(delta * 14.0, 0.0, 1.0))
 		_model_root.position.x = lerpf(_model_root.position.x, sway_x, clampf(delta * 12.0, 0.0, 1.0))
 
 	var torso_yaw_applied := 0.0
-	if archetype == Archetype.BONE_ARCHER:
+	if archetype == Archetype.SKELETON_WARRIOR:
+		# Articulated horror swordsman: hunched predatory stalk, braced buckler, 2-joint heavy cleave
+		var arm_r_x := -0.18 - sin(_stride_phase) * 0.42 * _run_blend
+		var arm_r_y := -0.14
+		var fore_r_x := -0.34 + sin(_stride_phase) * 0.18 * _run_blend
+		var arm_l_x := -0.38 + sin(_stride_phase) * 0.20 * _run_blend
+		var arm_l_y := 0.34
+		var fore_l_x := -0.44
+
+		if state == State.TELEGRAPH:
+			var wind_t := clampf(1.0 - _state_timer / maxf(0.05, _telegraph_total), 0.0, 1.0)
+			arm_r_x = lerpf(-0.35, -1.82, wind_t)
+			arm_r_y = lerpf(-0.12, -0.42, wind_t)
+			fore_r_x = lerpf(-0.30, -0.62, wind_t)
+			arm_l_x = -0.58
+			arm_l_y = 0.52
+			fore_l_x = -0.55
+		elif state == State.ATTACK:
+			arm_r_x = 0.96
+			arm_r_y = 0.46
+			fore_r_x = 0.16
+			arm_l_x = -0.22
+			arm_l_y = 0.12
+			fore_l_x = -0.28
+		elif state == State.STAGGER:
+			arm_r_x = -0.75
+			arm_r_y = -0.35
+			fore_r_x = -0.18
+			arm_l_x = -0.55
+			arm_l_y = -0.28
+			fore_l_x = -0.20
+
+		var arate := clampf(delta * 15.0, 0.0, 1.0)
+		if _limbs.has("ArmR"):
+			_limbs["ArmR"].rotation.x = lerpf(_limbs["ArmR"].rotation.x, arm_r_x, arate)
+			_limbs["ArmR"].rotation.y = lerpf(_limbs["ArmR"].rotation.y, arm_r_y, arate)
+		if _limbs.has("ForearmR"):
+			_limbs["ForearmR"].rotation.x = lerpf(_limbs["ForearmR"].rotation.x, fore_r_x, arate)
+		if _limbs.has("ArmL"):
+			_limbs["ArmL"].rotation.x = lerpf(_limbs["ArmL"].rotation.x, arm_l_x, arate)
+			_limbs["ArmL"].rotation.y = lerpf(_limbs["ArmL"].rotation.y, arm_l_y, arate)
+		if _limbs.has("ForearmL"):
+			_limbs["ForearmL"].rotation.x = lerpf(_limbs["ForearmL"].rotation.x, fore_l_x, arate)
+
+		if _limbs.has("Torso"):
+			var breathe := sin(_anim_t * 2.1) * 0.032
+			var tilt := -0.22 if state == State.STAGGER else (0.36 if state == State.ATTACK else (-0.12 if state == State.TELEGRAPH else (0.16 + 0.14 * _run_blend + breathe)))
+			var tyaw := -0.36 if state == State.TELEGRAPH else (0.42 if state == State.ATTACK else (-sin(_stride_phase) * 0.18 * _run_blend + 0.08))
+			var troll := sin(_stride_phase) * 0.075 * _run_blend + 0.04
+			var trate := clampf(delta * 12.0, 0.0, 1.0)
+			_limbs["Torso"].rotation.x = lerpf(_limbs["Torso"].rotation.x, tilt, trate)
+			_limbs["Torso"].rotation.y = lerpf(_limbs["Torso"].rotation.y, tyaw, trate)
+			_limbs["Torso"].rotation.z = lerpf(_limbs["Torso"].rotation.z, troll, trate)
+			torso_yaw_applied = _limbs["Torso"].rotation.y
+	elif archetype == Archetype.ASHEN_ACOLYTE:
+		# Hovering Abbadon wraith: eerie float bob, billowing tattered robes, outstretched spell-casting thrust
+		var rate := clampf(delta * 10.0, 0.0, 1.0)
+		if _model_root != null:
+			var hover_y := sin(_anim_t * 2.4) * 0.09 + 0.04
+			var drift_x := cos(_anim_t * 1.5) * 0.045
+			_model_root.position.y = lerpf(_model_root.position.y, hover_y, rate)
+			_model_root.position.x = lerpf(_model_root.position.x, drift_x, rate)
+		if _limbs.has("Torso"):
+			var t_pitch := 0.16 * _run_blend + sin(_anim_t * 2.1) * 0.035
+			var t_roll := cos(_anim_t * 1.6) * 0.055
+			if state == State.TELEGRAPH:
+				t_pitch = -0.14
+			elif state == State.ATTACK:
+				t_pitch = 0.24
+			elif state == State.STAGGER:
+				t_pitch = -0.26
+			_limbs["Torso"].rotation.x = lerpf(_limbs["Torso"].rotation.x, t_pitch, rate)
+			_limbs["Torso"].rotation.z = lerpf(_limbs["Torso"].rotation.z, t_roll, rate)
+		if _limbs.has("ArmR"):
+			var cast_x := sin(_anim_t * 2.6) * 0.08
+			var cast_z := 0.0
+			if state == State.TELEGRAPH:
+				cast_x = -0.42 + sin(_anim_t * 18.0) * 0.05
+				cast_z = 0.10
+			elif state == State.ATTACK:
+				cast_x = 0.36
+			elif state == State.STAGGER:
+				cast_x = -0.55
+			_limbs["ArmR"].rotation.x = lerpf(_limbs["ArmR"].rotation.x, cast_x, clampf(delta * 14.0, 0.0, 1.0))
+			_limbs["ArmR"].rotation.z = lerpf(_limbs["ArmR"].rotation.z, cast_z, clampf(delta * 14.0, 0.0, 1.0))
+		if _limbs.has("Tail"):
+			var robe_x := 0.18 * _run_blend + sin(_anim_t * 3.2) * 0.08
+			var robe_z := cos(_anim_t * 2.5) * 0.07
+			_limbs["Tail"].rotation.x = lerpf(_limbs["Tail"].rotation.x, robe_x, rate)
+			_limbs["Tail"].rotation.z = lerpf(_limbs["Tail"].rotation.z, robe_z, rate)
+	elif archetype == Archetype.BONE_ARCHER:
 		# Archer-specific bow-ready running pose, side-angled draw stance, and follow-through
 		var arm_l_x := -0.20 + sin(_stride_phase) * 0.13 * _run_blend
 		var arm_l_y := -0.16
@@ -999,3 +2209,20 @@ func _animate_limbs(delta: float, h_speed: float, aim_yaw_diff: float = 0.0) -> 
 		if archetype == Archetype.BONE_ARCHER:
 			var hyaw := clampf(aim_yaw_diff - torso_yaw_applied, -0.55, 0.55)
 			head_node.rotation.y = lerpf(head_node.rotation.y, hyaw, clampf(delta * 10.0, 0.0, 1.0))
+		elif archetype == Archetype.SKELETON_WARRIOR:
+			var hyaw := clampf(aim_yaw_diff - torso_yaw_applied, -0.60, 0.60)
+			# Uncanny off-kilter skeletal head cant + subtle twitch
+			var cant := 0.14 + sin(_anim_t * 1.85) * 0.055 + sin(_anim_t * 11.3) * 0.015
+			head_node.rotation.y = lerpf(head_node.rotation.y, hyaw, clampf(delta * 10.0, 0.0, 1.0))
+			head_node.rotation.z = lerpf(head_node.rotation.z, cant, clampf(delta * 9.0, 0.0, 1.0))
+
+	if _limbs.has("Jaw") and archetype == Archetype.SKELETON_WARRIOR:
+		var jaw_node: Node3D = _limbs["Jaw"]
+		var jaw_open := 0.07 + absf(sin(_anim_t * 2.6)) * 0.04
+		if state == State.TELEGRAPH:
+			jaw_open = 0.42 + sin(_anim_t * 28.0) * 0.08
+		elif state == State.ATTACK:
+			jaw_open = 0.52
+		elif state == State.STAGGER:
+			jaw_open = 0.34
+		jaw_node.rotation.x = lerpf(jaw_node.rotation.x, jaw_open, clampf(delta * 18.0, 0.0, 1.0))

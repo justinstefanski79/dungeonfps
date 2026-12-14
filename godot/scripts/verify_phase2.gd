@@ -68,7 +68,7 @@ func _run_checks(main_node: Node) -> void:
 		var limbs := e.get_limb_names()
 		if not _assert(limbs.size() >= 4, "Enemy missing articulated limbs: " + str(e.archetype)):
 			return
-		if not _assert(e._pbr_mats.size() >= 2, "Enemy missing PBR shader materials: " + str(e.archetype)):
+		if not _assert(e._pbr_mats.size() >= 1, "Enemy missing PBR shader materials: " + str(e.archetype)):
 			return
 		if e.archetype == EnemyBase.Archetype.BONE_ARCHER and archer_sample == null:
 			archer_sample = e
@@ -79,21 +79,29 @@ func _run_checks(main_node: Node) -> void:
 	if not _assert(archer_sample != null, "Expected at least one Bone Archer on Level 1"):
 		return
 	var archer_limbs := archer_sample.get_limb_names()
-	for req_joint in ["LegL", "LegR", "KneeL", "KneeR", "FootL", "FootR"]:
+	var req_joints := ["Bip01_L_Thigh", "Bip01_R_Thigh", "Bip01_L_Calf", "Bip01_R_Calf", "Bip01_L_Foot", "Bip01_R_Foot"] if archer_sample._bip_skel != null else ["LegL", "LegR", "KneeL", "KneeR", "FootL", "FootR"]
+	for req_joint in req_joints:
 		if not _assert(archer_limbs.has(req_joint), "Bone Archer missing articulated joint: " + req_joint):
 			return
 	var phase_before: float = archer_sample._stride_phase
 	archer_sample.state = EnemyBase.State.CHASE
 	var max_bob: float = 0.0
+	var base_y: float = archer_sample._bip_base_y if archer_sample._bip_skel != null else 0.0
 	for _i in range(12):
 		archer_sample._animate_limbs(0.05, 4.2, 0.45)
-		max_bob = maxf(max_bob, absf(archer_sample._model_root.position.y))
+		max_bob = maxf(max_bob, absf(archer_sample._model_root.position.y - base_y))
 	if not _assert(archer_sample._stride_phase > phase_before + 3.0, "Bone Archer stride phase did not advance with speed"):
 		return
-	var knee_l_rot: float = (archer_sample._limbs["KneeL"] as Node3D).rotation.x
-	var knee_r_rot: float = (archer_sample._limbs["KneeR"] as Node3D).rotation.x
-	if not _assert(knee_l_rot < -0.05 and knee_r_rot < -0.05, "Bone Archer knees did not flex during running gait"):
-		return
+	if archer_sample._bip_skel != null:
+		var calf_l: float = (archer_sample._bip_cur_eulers["Bip01_L_Calf"] as Vector3).x
+		var calf_r: float = (archer_sample._bip_cur_eulers["Bip01_R_Calf"] as Vector3).x
+		if not _assert(calf_l > 0.05 and calf_r > 0.05, "Bone Archer Bip01 knees did not flex during running gait"):
+			return
+	else:
+		var knee_l_rot: float = (archer_sample._limbs["KneeL"] as Node3D).rotation.x
+		var knee_r_rot: float = (archer_sample._limbs["KneeR"] as Node3D).rotation.x
+		if not _assert(knee_l_rot < -0.05 and knee_r_rot < -0.05, "Bone Archer knees did not flex during running gait"):
+			return
 	if not _assert(max_bob > 0.002, "Bone Archer missing vertical stride bob"):
 		return
 

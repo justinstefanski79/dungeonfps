@@ -56,6 +56,7 @@ func _ready() -> void:
 	add_child(music)
 
 	dungeon = DungeonBuilder.new()
+	dungeon.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(dungeon)
 	if not MenuUI.custom_level_data.is_empty():
 		dungeon.build_from_dict(MenuUI.custom_level_data, false)
@@ -63,6 +64,7 @@ func _ready() -> void:
 		dungeon.build_dungeon(MenuUI.floor_depth)
 
 	player = PlayerExplorer.new()
+	player.process_mode = Node.PROCESS_MODE_PAUSABLE
 	player.position = dungeon.player_start
 	player.audio = audio
 	player.combat_audio = combat_audio
@@ -70,11 +72,13 @@ func _ready() -> void:
 	add_child(player)
 
 	combat = CombatManager.new()
+	combat.process_mode = Node.PROCESS_MODE_PAUSABLE
 	combat.player = player
 	combat.combat_audio = combat_audio
 	add_child(combat)
 
 	encounter = EncounterManager.new()
+	encounter.process_mode = Node.PROCESS_MODE_PAUSABLE
 	encounter.dungeon = dungeon
 	encounter.player = player
 	encounter.combat_manager = combat
@@ -83,6 +87,7 @@ func _ready() -> void:
 	combat.encounter_manager = encounter
 
 	hazards = DungeonHazards.new()
+	hazards.process_mode = Node.PROCESS_MODE_PAUSABLE
 	hazards.dungeon = dungeon
 	hazards.player = player
 	hazards.combat_manager = combat
@@ -155,43 +160,98 @@ func _setup_world_environment() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 	var is_fac := (String(MenuUI.custom_level_data.get("theme", "dungeon")) == "facility") if not MenuUI.custom_level_data.is_empty() else DungeonBuilder.is_level_facility(MenuUI.floor_depth)
-	if is_fac:
-		# Crisp above-ground overcast daylight sky + directional sun for surface facility levels
+	var meta_env := DungeonBuilder.get_level_meta(MenuUI.floor_depth)
+	var is_dusk_storm := MenuUI.custom_level_data.is_empty() and bool(meta_env.get("dusk_storm", false))
+	if is_fac and is_dusk_storm:
+		# S0: Stormy Dusk exterior atmosphere — bruised twilight sky, heavy drifting fog, bright floodlight beams
 		var sky_mat := ProceduralSkyMaterial.new()
-		sky_mat.sky_top_color = Color(0.28, 0.36, 0.48)
-		sky_mat.sky_horizon_color = Color(0.62, 0.67, 0.72)
-		sky_mat.ground_bottom_color = Color(0.18, 0.20, 0.22)
-		sky_mat.ground_horizon_color = Color(0.52, 0.56, 0.60)
+		sky_mat.sky_top_color = Color(0.045, 0.055, 0.105)
+		sky_mat.sky_horizon_color = Color(0.24, 0.19, 0.24)
+		sky_mat.ground_bottom_color = Color(0.04, 0.045, 0.06)
+		sky_mat.ground_horizon_color = Color(0.14, 0.14, 0.18)
 		sky_mat.sun_angle_max = 18.0
 		var sky := Sky.new()
 		sky.sky_material = sky_mat
 		env.background_mode = Environment.BG_SKY
 		env.sky = sky
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color(0.76, 0.80, 0.86)
-		env.ambient_light_energy = 0.92
-		env.tonemap_mode = Environment.TONE_MAPPER_ACES
-		env.tonemap_exposure = 1.06
+		env.ambient_light_color = Color(0.24, 0.27, 0.36)
+		env.ambient_light_energy = 0.30
+		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+		env.tonemap_exposure = 0.96
+		env.tonemap_white = 5.5
+		env.adjustment_enabled = true
+		env.adjustment_brightness = 0.96
+		env.adjustment_contrast = 1.04
+		env.adjustment_saturation = 0.88
 		env.ssao_enabled = true
-		env.ssao_radius = 1.0
-		env.ssao_intensity = 1.10
+		env.ssao_radius = 1.4
+		env.ssao_intensity = 1.75
 		env.glow_enabled = true
-		env.glow_intensity = 0.48
+		env.glow_intensity = 0.42
 		env.glow_strength = 0.72
-		env.glow_bloom = 0.12
+		env.glow_bloom = 0.10
 		env.glow_hdr_threshold = 1.15
 		env.volumetric_fog_enabled = true
-		env.volumetric_fog_density = 0.0025
-		env.volumetric_fog_albedo = Color(0.72, 0.76, 0.82)
-		env.volumetric_fog_emission = Color(0.02, 0.024, 0.030)
+		env.volumetric_fog_density = 0.022
+		env.volumetric_fog_albedo = Color(0.28, 0.31, 0.38)
+		env.volumetric_fog_emission = Color(0.012, 0.014, 0.022)
+		env.volumetric_fog_anisotropy = 0.62
+		env.volumetric_fog_length = 48.0
+		we.environment = env
+		add_child(we)
+
+		var dusk_sun := DirectionalLight3D.new()
+		dusk_sun.light_color = Color(0.58, 0.64, 0.82)
+		dusk_sun.light_energy = 0.34
+		dusk_sun.shadow_enabled = true
+		dusk_sun.shadow_opacity = 0.88
+		dusk_sun.rotation_degrees = Vector3(-22.0, -38.0, 0.0)
+		add_child(dusk_sun)
+		return
+	if is_fac:
+		# Grounded overcast industrial daylight sky + balanced directional sun for surface facility levels
+		var sky_mat := ProceduralSkyMaterial.new()
+		sky_mat.sky_top_color = Color(0.24, 0.30, 0.38)
+		sky_mat.sky_horizon_color = Color(0.48, 0.52, 0.56)
+		sky_mat.ground_bottom_color = Color(0.14, 0.15, 0.16)
+		sky_mat.ground_horizon_color = Color(0.38, 0.41, 0.44)
+		sky_mat.sun_angle_max = 22.0
+		var sky := Sky.new()
+		sky.sky_material = sky_mat
+		env.background_mode = Environment.BG_SKY
+		env.sky = sky
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.56, 0.59, 0.63)
+		env.ambient_light_energy = 0.44
+		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+		env.tonemap_exposure = 0.90
+		env.tonemap_white = 6.0
+		env.adjustment_enabled = true
+		env.adjustment_brightness = 0.98
+		env.adjustment_contrast = 0.95
+		env.adjustment_saturation = 0.90
+		env.ssao_enabled = true
+		env.ssao_radius = 1.35
+		env.ssao_intensity = 1.65
+		env.glow_enabled = true
+		env.glow_intensity = 0.28
+		env.glow_strength = 0.55
+		env.glow_bloom = 0.04
+		env.glow_hdr_threshold = 1.35
+		env.volumetric_fog_enabled = true
+		env.volumetric_fog_density = 0.0022
+		env.volumetric_fog_albedo = Color(0.58, 0.61, 0.64)
+		env.volumetric_fog_emission = Color(0.006, 0.008, 0.010)
 		env.volumetric_fog_length = 72.0
 		we.environment = env
 		add_child(we)
 
 		var sun := DirectionalLight3D.new()
-		sun.light_color = Color(0.98, 0.96, 0.92)
-		sun.light_energy = 1.45
+		sun.light_color = Color(0.95, 0.92, 0.87)
+		sun.light_energy = 1.05
 		sun.shadow_enabled = true
+		sun.shadow_opacity = 0.85
 		sun.rotation_degrees = Vector3(-52.0, -32.0, 0.0)
 		add_child(sun)
 		return
@@ -267,10 +327,15 @@ func _on_interact(p_pos: Vector3) -> void:
 		_on_victory()
 		return
 	if not res.is_empty():
-		hud.show_banner(res, 2.8)
-		if res.contains("LOCKED") or res.contains("SEALED"):
+		hud.show_banner(res, 3.0)
+		if res.contains("LOCKED") or res.contains("SEALED") or res.contains("UNPOWERED"):
 			if combat_audio:
 				combat_audio.play_2d("gate_locked", 0.06, -2.0)
+		elif res.contains("POWER RESTORED"):
+			if combat_audio:
+				combat_audio.play_2d("key_chime", 0.04, -1.0)
+			if audio:
+				audio.play_stone_grind()
 		elif audio:
 			audio.play_stone_grind()
 

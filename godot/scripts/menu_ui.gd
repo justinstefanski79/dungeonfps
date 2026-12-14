@@ -9,10 +9,10 @@ signal custom_level_selected(filename: String)
 signal editor_requested()
 signal settings_changed()
 
-const MIN_LEVEL := -3
+const MIN_LEVEL := -4
 const MAX_LEVELS := 5
-# Persistent run & settings state across scene reloads (4-Level Surface Outpost S1-S4 + 5-Level Crypts L1-L5)
-static var floor_depth: int = -3
+# Persistent run & settings state across scene reloads (5-Level Surface Outpost S0-S4 + 5-Level Crypts L1-L5)
+static var floor_depth: int = -4
 static var has_started_once: bool = false
 static var difficulty: int = 1 # 0=Acolyte, 1=Slayer, 2=Nightmare
 static var mouse_sens: float = 0.0022

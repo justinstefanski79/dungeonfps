@@ -14,6 +14,7 @@ import math
 import os
 import struct
 from mathutils import Matrix, Vector, Euler
+from mathutils.bvhtree import BVHTree
 
 BASE_OUT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "models"))
 ENEMY_DIR = os.path.join(BASE_OUT, "enemies")
@@ -311,6 +312,111 @@ def add_chain_hang(bm, top_pos, links=4, link_h=0.09, radius=0.032):
         add_box(bm, (x, y, cz), (radius * 1.4, radius * 0.45, link_h), rot_euler=rot, bevel=0.006)
 
 
+# --- Baked Raytraced Vertex AO + Curvature + Height Grime ---
+
+def bake_vertex_ao_and_grime(max_dist=0.30, samples=28, grime_height=0.62, exclude_names=("Eyes",)):
+    """Bakes cross-mesh raytraced ambient occlusion (R), local curvature/ridge (G),
+    and vertical grave-grime (B) into vertex color attribute 'BakeAO' for glTF COLOR_0 export."""
+    bpy.context.view_layer.update()
+    all_verts = []
+    all_tris = []
+    mesh_objs = [o for o in bpy.context.collection.objects if o.type == 'MESH']
+    for obj in mesh_objs:
+        if obj.name in exclude_names:
+            continue
+        mesh = obj.data
+        mesh.calc_loop_triangles()
+        mw = obj.matrix_world
+        base_idx = len(all_verts)
+        for v in mesh.vertices:
+            all_verts.append(mw @ v.co)
+        for tri in mesh.loop_triangles:
+            v0, v1, v2 = tri.vertices
+            all_tris.append((base_idx + v0, base_idx + v1, base_idx + v2))
+
+    if not all_tris:
+        return
+
+    bvh = BVHTree.FromPolygons(all_verts, all_tris)
+
+    # Precompute Fibonacci hemisphere directions (local +Z = surface normal)
+    hemi_dirs = []
+    golden = math.pi * (3.0 - math.sqrt(5.0))
+    for i in range(samples):
+        z = 0.14 + 0.84 * (i + 0.5) / samples
+        r = math.sqrt(max(0.0, 1.0 - z * z))
+        theta = golden * i
+        hemi_dirs.append((r * math.cos(theta), r * math.sin(theta), z))
+
+    for obj in mesh_objs:
+        mesh = obj.data
+        mw = obj.matrix_world
+        mw_rot = mw.to_3x3()
+
+        # Compute per-vertex curvature via bmesh neighbor vectors
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bm.verts.ensure_lookup_table()
+        bm.normal_update()
+        curvatures = [0.5] * len(bm.verts)
+        for v in bm.verts:
+            if not v.link_edges:
+                continue
+            vn = v.normal
+            acc = 0.0
+            cnt = 0
+            for e in v.link_edges:
+                other = e.other_vert(v)
+                d = other.co - v.co
+                dl = d.length
+                if dl > 1e-6:
+                    acc += vn.dot(d / dl)
+                    cnt += 1
+            if cnt > 0:
+                avg = acc / cnt
+                curvatures[v.index] = max(0.0, min(1.0, 0.5 - avg * 1.25))
+        bm.free()
+
+        col_attr = mesh.color_attributes.get("BakeAO")
+        if col_attr is None:
+            col_attr = mesh.color_attributes.new(name="BakeAO", type='FLOAT_COLOR', domain='POINT')
+
+        for idx, v in enumerate(mesh.vertices):
+            wp = mw @ v.co
+            wn = (mw_rot @ v.normal)
+            if wn.length < 1e-6:
+                wn = Vector((0.0, 0.0, 1.0))
+            else:
+                wn.normalize()
+
+            # Build tangent basis
+            up_ref = Vector((0.0, 0.0, 1.0)) if abs(wn.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+            t1 = up_ref.cross(wn).normalized()
+            t2 = wn.cross(t1)
+
+            origin = wp + wn * 0.0045
+            occ = 0.0
+            for hx, hy, hz in hemi_dirs:
+                rdir = t1 * hx + t2 * hy + wn * hz
+                hit_loc, _hn, _hi, hit_dist = bvh.ray_cast(origin, rdir, max_dist)
+                if hit_loc is not None and hit_dist is not None:
+                    w_close = max(0.0, 1.0 - hit_dist / max_dist)
+                    occ += w_close ** 1.25
+            ao = max(0.04, min(1.0, 1.0 - (occ / samples) * 1.48))
+
+            # Subtle extra cavity darkening on concave creases
+            curv = curvatures[idx] if idx < len(curvatures) else 0.5
+            if curv < 0.45:
+                ao = max(0.03, ao - (0.45 - curv) * 0.42)
+
+            # Vertical grave-soil grime near feet/lower hems + organic noise
+            g_noise = _noise3(wp.x * 4.8, wp.y * 4.8, wp.z * 3.6, seed=11.7) * 0.5 + 0.5
+            h_factor = max(0.0, min(1.0, 1.0 - (wp.z - 0.04) / max(0.1, grime_height)))
+            grime = max(0.0, min(1.0, h_factor * h_factor * (0.55 + 0.65 * g_noise) + (1.0 - ao) * 0.22))
+
+            col_attr.data[idx].color = (ao, curv, grime, 1.0)
+
+
 # --- Pure-Python Hierarchical glTF 2.0 (.glb) Exporter ---
 
 def export_glb_hierarchical(out_path):
@@ -369,10 +475,13 @@ def export_glb_hierarchical(out_path):
         mesh = obj.data
         mesh.calc_loop_triangles()
         uv_layer = mesh.uv_layers.active.data if mesh.uv_layers.active else None
+        col_attr = mesh.color_attributes.get("BakeAO")
+        col_data = col_attr.data if (col_attr is not None and col_attr.domain == 'POINT') else None
 
         positions = []
         normals = []
         uvs = []
+        colors = []
         indices = []
         min_p = [1e9, 1e9, 1e9]
         max_p = [-1e9, -1e9, -1e9]
@@ -396,6 +505,9 @@ def export_glb_hierarchical(out_path):
                 positions.extend((px, py, pz))
                 normals.extend((nx, ny, nz))
                 uvs.extend((u, tv))
+                if col_data is not None:
+                    c = col_data[loop.vertex_index].color
+                    colors.extend((float(c[0]), float(c[1]), float(c[2]), float(c[3])))
                 indices.append(idx)
 
                 if px < min_p[0]: min_p[0] = px
@@ -411,6 +523,7 @@ def export_glb_hierarchical(out_path):
         pos_bv = add_buffer_view(struct.pack(f"<{len(positions)}f", *positions), 34962)
         nrm_bv = add_buffer_view(struct.pack(f"<{len(normals)}f", *normals), 34962)
         uv_bv = add_buffer_view(struct.pack(f"<{len(uvs)}f", *uvs), 34962)
+        col_bv = add_buffer_view(struct.pack(f"<{len(colors)}f", *colors), 34962) if colors else None
         idx_bv = add_buffer_view(struct.pack(f"<{len(indices)}I", *indices), 34963)
 
         vcount = len(positions) // 3
@@ -420,17 +533,25 @@ def export_glb_hierarchical(out_path):
         accessors.append({"bufferView": nrm_bv, "componentType": 5126, "count": vcount, "type": "VEC3"})
         uv_acc = len(accessors)
         accessors.append({"bufferView": uv_bv, "componentType": 5126, "count": vcount, "type": "VEC2"})
+        col_acc = None
+        if col_bv is not None:
+            col_acc = len(accessors)
+            accessors.append({"bufferView": col_bv, "componentType": 5126, "count": vcount, "type": "VEC4"})
         idx_acc = len(accessors)
         accessors.append({"bufferView": idx_bv, "componentType": 5125, "count": len(indices), "type": "SCALAR"})
 
         bmat = obj.data.materials[0] if len(obj.data.materials) > 0 else None
         mat_idx = get_mat_idx(bmat)
 
+        prim_attrs = {"POSITION": pos_acc, "NORMAL": nrm_acc, "TEXCOORD_0": uv_acc}
+        if col_acc is not None:
+            prim_attrs["COLOR_0"] = col_acc
+
         mesh_idx = len(meshes_json)
         meshes_json.append({
             "name": obj.name,
             "primitives": [{
-                "attributes": {"POSITION": pos_acc, "NORMAL": nrm_acc, "TEXCOORD_0": uv_acc},
+                "attributes": prim_attrs,
                 "indices": idx_acc,
                 "material": mat_idx,
             }]
@@ -493,106 +614,557 @@ def export_glb_hierarchical(out_path):
 # ENEMY SCULPTORS (6 Archetypes — facing +Y in Blender -> -Z in Godot)
 # ==============================================================================
 
+def _add_tube_swept(bm, pts, radii_xy, segs=8, cap_start=True, cap_end=True):
+    """Sweeps an elliptical tube along a 3D polyline pts with per-point (rx, ry) radii."""
+    if len(pts) < 2:
+        return
+    rings = []
+    n_pts = len(pts)
+    for i, p in enumerate(pts):
+        pv = Vector(p)
+        if i == 0:
+            tang = (Vector(pts[1]) - pv)
+        elif i == n_pts - 1:
+            tang = (pv - Vector(pts[i - 1]))
+        else:
+            tang = (Vector(pts[i + 1]) - Vector(pts[i - 1]))
+        if tang.length < 1e-6:
+            tang = Vector((0.0, 0.0, 1.0))
+        else:
+            tang.normalize()
+        up_ref = Vector((0.0, 0.0, 1.0)) if abs(tang.z) < 0.92 else Vector((1.0, 0.0, 0.0))
+        b1 = up_ref.cross(tang).normalized()
+        b2 = tang.cross(b1).normalized()
+        rx, ry = radii_xy[i]
+        ring = []
+        for s in range(segs):
+            a = (s / segs) * math.tau
+            off = b1 * (math.cos(a) * rx) + b2 * (math.sin(a) * ry)
+            ring.append(bm.verts.new(pv + off))
+        rings.append(ring)
+    for i in range(n_pts - 1):
+        r0, r1 = rings[i], rings[i + 1]
+        for s in range(segs):
+            sn = (s + 1) % segs
+            bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+    if cap_start:
+        bm.faces.new(list(reversed(rings[0])))
+    if cap_end:
+        bm.faces.new(rings[-1])
+
+
+def add_anatomical_bone(bm, p0, p1, r_shaft=0.018, r_end0=0.028, r_end1=0.026, segs=9, steps=7,
+                        bow=(0.0, 0.0, 0.0), condyle_axis=(1.0, 0.0, 0.0), condyle0=0.0, condyle1=0.0):
+    """Sculpts an organic long bone with narrowed bowed shaft and flared knobby condyles."""
+    v0 = Vector(p0)
+    v1 = Vector(p1)
+    bv = Vector(bow)
+    pts = []
+    radii = []
+    for i in range(steps + 1):
+        t = i / steps
+        p = v0.lerp(v1, t) + bv * math.sin(t * math.pi)
+        # Hourglass profile: flared ends, slender mid-shaft
+        end_w0 = max(0.0, 1.0 - t * 4.2) ** 1.6
+        end_w1 = max(0.0, 1.0 - (1.0 - t) * 4.2) ** 1.6
+        mid_pinch = 1.0 - 0.16 * math.sin(t * math.pi)
+        r = r_shaft * mid_pinch + (r_end0 - r_shaft) * end_w0 + (r_end1 - r_shaft) * end_w1
+        pts.append(p)
+        radii.append((r, r * 0.92))
+    _add_tube_swept(bm, pts, radii, segs=segs)
+
+    ca = Vector(condyle_axis)
+    if ca.length > 1e-5:
+        ca.normalize()
+        if condyle0 > 0.0:
+            for s in (-1.0, 1.0):
+                add_ellipsoid(bm, v0 + ca * (s * condyle0), (r_end0 * 0.72, r_end0 * 0.68, r_end0 * 0.68), 8, 6)
+        if condyle1 > 0.0:
+            for s in (-1.0, 1.0):
+                add_ellipsoid(bm, v1 + ca * (s * condyle1), (r_end1 * 0.74, r_end1 * 0.70, r_end1 * 0.66), 8, 6)
+
+
+def add_horror_skull_and_jaw(bm_skull, bm_cavity, bm_jaw, skull_center=(0.0, 0.0, 0.115),
+                             jaw_pivot_local=(0.0, -0.012, 0.072), scale=1.0):
+    """High-detail anatomical skull with hollow orbits, zygomatic arches, nasal cavity,
+    individual irregular teeth, pitch-black inner cavity, and separate articulated mandible."""
+    cx, cy, cz = skull_center
+    s = scale
+
+    # 1. Neurocranium (gaunt, elongated front-to-back, hollowed temples, deep orbits, brow ridge)
+    m = Matrix.Translation(Vector((cx, cy - 0.014 * s, cz + 0.024 * s))) @ Matrix.Diagonal((0.092 * s, 0.118 * s, 0.106 * s, 1.0))
+    ret = bmesh.ops.create_uvsphere(bm_skull, u_segments=28, v_segments=18, radius=1.0, matrix=m)
+    for v in ret["verts"]:
+        lx = (v.co.x - cx) / s
+        ly = (v.co.y - cy) / s
+        lz = (v.co.z - cz) / s
+
+        # Taper lower occiput & cranial base
+        if lz < -0.015 and ly < 0.025:
+            t_back = min(1.0, (-0.015 - lz) / 0.08)
+            v.co.x = cx + lx * (1.0 - 0.28 * t_back) * s
+            v.co.y -= 0.012 * t_back * s
+
+        # Hollowed temporal fossae (gaunt temples behind eyes)
+        if abs(lx) > 0.055 and -0.025 < ly < 0.048 and -0.025 < lz < 0.045:
+            tf = math.exp(-((ly - 0.015) / 0.032) ** 2 - ((lz - 0.010) / 0.032) ** 2)
+            v.co.x -= math.copysign(0.015 * tf * s, lx)
+
+        # Sharp supraorbital brow ridge + menacing inner frown
+        if ly > 0.048 and 0.018 < lz < 0.056:
+            bf = math.exp(-((lz - 0.036) / 0.015) ** 2)
+            frown = 1.0 + 0.35 * math.exp(-(abs(lx) / 0.025) ** 2)
+            v.co.y += 0.020 * bf * frown * s
+            if abs(lx) < 0.018:
+                v.co.z -= 0.008 * bf * s
+
+        # Deep, sharply rimmed eye orbits (pushed far inward)
+        for sx in (-1.0, 1.0):
+            ox = lx - sx * 0.038
+            oz = lz - (0.002 - abs(lx) * 0.14)  # slight menacing outer slant
+            d_orb = math.sqrt((ox / 0.025) ** 2 + (oz / 0.021) ** 2)
+            if ly > 0.035 and d_orb < 1.15:
+                depth = max(0.0, 1.0 - d_orb ** 2.4)
+                v.co.y -= 0.052 * depth * s
+            elif ly > 0.045 and 1.05 <= d_orb < 1.48:
+                # Crisp orbital rim
+                rim = math.sin(((d_orb - 1.05) / 0.43) * math.pi)
+                v.co.y += 0.008 * rim * s
+
+        # Cheekbone (malar) prominence below orbits
+        if ly > 0.025 and -0.042 < lz < -0.004 and abs(lx) > 0.042:
+            cf = math.exp(-((lz + 0.022) / 0.018) ** 2)
+            v.co.x += math.copysign(0.014 * cf * s, lx)
+            v.co.y += 0.014 * cf * s
+
+        # Piriform (teardrop) nasal aperture recessed deeply
+        if ly > 0.055 and -0.052 < lz < 0.002 and abs(lx) < 0.022:
+            nw = 0.018 * (0.55 + 0.65 * max(0.0, (-lz) / 0.048))
+            nd = math.sqrt((lx / max(0.005, nw)) ** 2 + ((lz + 0.024) / 0.024) ** 2)
+            if nd < 1.05:
+                v.co.y -= 0.044 * (1.0 - nd ** 2.0) * s
+
+        # Subtle cranial suture & bone weathering asymmetry
+        n = _noise3(lx * 24.0, ly * 24.0, lz * 24.0, seed=7.3)
+        v.co += Vector((lx, ly, lz)).normalized() * (n * 0.0024 * s)
+
+    # 2. Nasal bridge bone + thin internal nasal septum
+    add_tapered_cyl(bm_skull, (cx, cy + 0.088 * s, cz + 0.016 * s),
+                    (cx, cy + 0.098 * s, cz - 0.006 * s), 0.010 * s, 0.007 * s, 6)
+    add_box(bm_skull, (cx, cy + 0.072 * s, cz - 0.028 * s), (0.003 * s, 0.026 * s, 0.030 * s))
+
+    # 3. Real Zygomatic Arches (cheekbone bridges leaving a hollow gap behind them)
+    for sx in (-1.0, 1.0):
+        z_pts = [
+            (cx + sx * 0.056 * s, cy + 0.068 * s, cz - 0.024 * s),
+            (cx + sx * 0.078 * s, cy + 0.042 * s, cz - 0.028 * s),
+            (cx + sx * 0.076 * s, cy + 0.002 * s, cz - 0.026 * s),
+            (cx + sx * 0.060 * s, cy - 0.032 * s, cz - 0.020 * s),
+        ]
+        _add_tube_swept(bm_skull, z_pts,
+                        [(0.010 * s, 0.014 * s), (0.007 * s, 0.012 * s), (0.006 * s, 0.010 * s), (0.007 * s, 0.009 * s)],
+                        segs=7)
+
+    # 4. Horseshoe-curved Upper Maxilla (replaces the old boxy cube)
+    max_pts = []
+    max_rad = []
+    for i in range(9):
+        a = -math.pi * 0.44 + (i / 8.0) * (math.pi * 0.88)
+        mx = cx + math.sin(a) * 0.044 * s
+        my = cy + 0.034 * s + math.cos(a) * 0.056 * s
+        mz = cz - 0.054 * s - math.cos(a) * 0.006 * s
+        max_pts.append((mx, my, mz))
+        max_rad.append((0.014 * s, 0.018 * s))
+    _add_tube_swept(bm_skull, max_pts, max_rad, segs=8)
+    # Palate / maxilla bridge to cheekbones
+    add_ellipsoid(bm_skull, (cx, cy + 0.056 * s, cz - 0.044 * s), (0.044 * s, 0.036 * s, 0.022 * s), 12, 8)
+
+    # 5. Individual Upper Teeth (10 irregular/weathered teeth, 1 missing gap for horror feel)
+    for i in range(10):
+        if i == 7:
+            continue  # chipped/missing tooth gap
+        t = (i - 4.5) / 4.5
+        a = t * 1.18
+        tx = cx + math.sin(a) * 0.040 * s
+        ty = cy + 0.042 * s + math.cos(a) * 0.050 * s
+        tz_top = cz - 0.063 * s
+        t_len = (0.018 if abs(t) < 0.45 else 0.015) * s * (0.85 + 0.25 * abs(math.sin(i * 2.7)))
+        if i in (2, 7):
+            t_len *= 0.65
+        add_tapered_cyl(bm_skull, (tx, ty, tz_top), (tx * 0.98, ty + 0.004 * s, tz_top - t_len),
+                        0.0052 * s, 0.0036 * s, 6)
+
+    # 6. Pitch-Black Inner Cranium Cavity Backing (makes sockets & nasal opening truly abyssal)
+    add_ellipsoid(bm_cavity, (cx, cy + 0.038 * s, cz - 0.006 * s), (0.064 * s, 0.054 * s, 0.052 * s), 12, 8)
+    add_ellipsoid(bm_cavity, (cx, cy + 0.046 * s, cz - 0.056 * s), (0.034 * s, 0.034 * s, 0.024 * s), 10, 6)
+
+    # 7. Articulated Mandible / Lower Jaw (in Jaw pivot local coordinates)
+    jpx, jpy, jpz = jaw_pivot_local
+    def to_jaw(px, py, pz):
+        return (px - jpx, py - jpy, pz - jpz)
+
+    # Curved mandible U-arch (ramus -> angle -> chin -> angle -> ramus)
+    jaw_pts = [
+        to_jaw(cx - 0.054 * s, cy + 0.004 * s, cz - 0.028 * s),
+        to_jaw(cx - 0.050 * s, cy + 0.012 * s, cz - 0.078 * s),
+        to_jaw(cx - 0.036 * s, cy + 0.062 * s, cz - 0.098 * s),
+        to_jaw(cx,             cy + 0.092 * s, cz - 0.106 * s),
+        to_jaw(cx + 0.036 * s, cy + 0.062 * s, cz - 0.098 * s),
+        to_jaw(cx + 0.050 * s, cy + 0.012 * s, cz - 0.078 * s),
+        to_jaw(cx + 0.054 * s, cy + 0.004 * s, cz - 0.028 * s),
+    ]
+    jaw_rad = [
+        (0.008 * s, 0.014 * s),
+        (0.009 * s, 0.017 * s),
+        (0.010 * s, 0.015 * s),
+        (0.012 * s, 0.017 * s),
+        (0.010 * s, 0.015 * s),
+        (0.009 * s, 0.017 * s),
+        (0.008 * s, 0.014 * s),
+    ]
+    _add_tube_swept(bm_jaw, jaw_pts, jaw_rad, segs=8)
+    # Sharp bony chin (mental protuberance)
+    add_ellipsoid(bm_jaw, to_jaw(cx, cy + 0.096 * s, cz - 0.109 * s), (0.020 * s, 0.012 * s, 0.013 * s), 8, 6)
+
+    # Individual Lower Teeth (9 jagged teeth with 1 gap)
+    for i in range(9):
+        if i == 3:
+            continue
+        t = (i - 4.0) / 4.0
+        a = t * 1.12
+        tx = cx + math.sin(a) * 0.035 * s
+        ty = cy + 0.044 * s + math.cos(a) * 0.044 * s
+        tz_bot = cz - 0.094 * s
+        t_len = 0.015 * s * (0.82 + 0.25 * abs(math.cos(i * 3.1)))
+        add_tapered_cyl(bm_jaw, to_jaw(tx, ty, tz_bot), to_jaw(tx * 0.99, ty + 0.003 * s, tz_bot + t_len),
+                        0.0046 * s, 0.0032 * s, 6)
+
+
+def add_horror_ribcage_and_pelvis(bm, spine_z0=-0.02, rib_count=10):
+    """Full anatomical S-curved spine (lumbar + thoracic + cervical), 10 pairs of flat
+    downward-sloping ribs, sculpted sternum, clavicles, scapulae, and flared pelvic girdle."""
+    # 1. S-Curved Vertebral Column (15 vertebrae: lumbar -> hunched thoracic -> cervical neck)
+    def spine_pos(t):
+        # t in [0, 1] from sacrum (z=-0.03) to atlas under skull (z=0.58)
+        z = spine_z0 + t * 0.61
+        # Natural hunched undead kyphosis: slight forward lumbar, curved back thoracic, jutting neck
+        y = -0.052 + 0.022 * math.sin(t * math.pi * 1.65) - 0.032 * math.sin(max(0.0, t - 0.25) * math.pi)
+        if t > 0.80:
+            y += (t - 0.80) * 0.22  # forward-jutting skull neck
+        return (0.0, y, z)
+
+    v_count = 15
+    for i in range(v_count):
+        t = i / (v_count - 1)
+        px, py, pz = spine_pos(t)
+        rad = 0.028 * (1.0 - 0.30 * t)
+        add_ellipsoid(bm, (px, py, pz), (rad * 1.15, rad, rad * 0.72), 8, 6)
+        # Dorsal spinous process pointing back & downward
+        sp_len = 0.044 if (0.20 < t < 0.82) else 0.030
+        add_tapered_cyl(bm, (px, py - rad * 0.5, pz), (px, py - rad - sp_len, pz - 0.018),
+                        0.0085, 0.003, 5)
+        # Lateral transverse processes
+        for sx in (-1.0, 1.0):
+            add_tapered_cyl(bm, (px, py, pz), (px + sx * (rad * 1.55), py - 0.012, pz - 0.004),
+                            0.007, 0.0035, 5)
+
+    # 2. Sculpted Manubrium + Sternum + Xiphoid
+    add_box(bm, (0.0, 0.095, 0.455), (0.056, 0.018, 0.048), rot_euler=(-0.18, 0, 0), bevel=0.005)
+    add_box(bm, (0.0, 0.104, 0.355), (0.034, 0.015, 0.155), rot_euler=(-0.06, 0, 0), bevel=0.004)
+    add_tapered_cyl(bm, (0.0, 0.102, 0.275), (0.0, 0.096, 0.242), 0.011, 0.003, 5)
+
+    # 3. 10 Pairs of Flat, Downward-Sloping Anatomical Ribs (7 true + 3 false)
+    for i in range(rib_count):
+        rt = i / max(1, rib_count - 1)  # 0 = bottom rib, 1 = top rib
+        st = 0.30 + rt * 0.50
+        sx0, sy0, sz0 = spine_pos(st)
+        # Barrel profile: widest around mid-thorax, narrower at top & bottom
+        rw = 0.125 + 0.048 * math.sin(rt * math.pi * 0.88 + 0.25)
+        rd = 0.088 + 0.030 * math.sin(rt * math.pi * 0.90 + 0.20)
+        is_false = (i < 3)
+        slope_drop = 0.052 + 0.020 * (1.0 - rt)
+
+        for side in (-1.0, 1.0):
+            pts = []
+            rads = []
+            steps = 7
+            end_ang = math.pi * (0.68 + 0.08 * i) if is_false else math.pi * 0.96
+            for k in range(steps):
+                u = k / (steps - 1)
+                a = -0.18 + u * end_ang
+                px = side * math.sin(a) * rw * (0.22 + 0.78 * min(1.0, u * 2.2))
+                py = sy0 + (1.0 - math.cos(a)) * rd * 0.92
+                pz = sz0 - math.sin(u * math.pi * 0.72) * slope_drop
+                if not is_false and u > 0.78:
+                    # Sweep slightly up to meet sternum
+                    pz += (u - 0.78) * 0.065
+                pts.append((px, py, pz))
+                # Flat blade-like rib cross section
+                rads.append((0.0052, 0.0105))
+            _add_tube_swept(bm, pts, rads, segs=6)
+
+    # 4. S-Curved Clavicles
+    for side in (-1.0, 1.0):
+        c_pts = [
+            (side * 0.022, 0.095, 0.482),
+            (side * 0.095, 0.106, 0.494),
+            (side * 0.165, 0.058, 0.498),
+            (side * 0.215, 0.006, 0.492),
+        ]
+        _add_tube_swept(bm, c_pts, [(0.011, 0.009), (0.009, 0.008), (0.009, 0.008), (0.012, 0.010)], segs=7)
+
+    # 5. Triangular Scapulae (Shoulder Blades) on the back
+    for side in (-1.0, 1.0):
+        sc_top = Vector((side * 0.185, -0.048, 0.475))
+        sc_med = Vector((side * 0.058, -0.098, 0.445))
+        sc_bot = Vector((side * 0.082, -0.104, 0.285))
+        # Build thin sculpted blade triangle + spine ridge
+        add_tapered_cyl(bm, sc_top, sc_med, 0.012, 0.009, 6)
+        add_tapered_cyl(bm, sc_med, sc_bot, 0.009, 0.008, 6)
+        add_tapered_cyl(bm, sc_bot, sc_top, 0.008, 0.012, 6)
+        mid_sc = (sc_top + sc_med + sc_bot) / 3.0
+        add_box(bm, mid_sc + Vector((0, 0.004, 0)), (0.085, 0.012, 0.115),
+                rot_euler=(0.12, side * 0.25, -side * 0.35), bevel=0.003)
+
+    # 6. Sculpted Anatomical Pelvis (Sacrum + Flared Iliac Wings + Pubic Arch + Ischial Loops)
+    # Sacrum wedge
+    add_tapered_cyl(bm, (0.0, -0.052, 0.045), (0.0, -0.042, -0.072), 0.052, 0.018, 7)
+    for side in (-1.0, 1.0):
+        # Flared iliac crest & wing
+        il_pts = [
+            (side * 0.042, -0.045, 0.032),
+            (side * 0.118, -0.012, 0.068),
+            (side * 0.132, 0.048, 0.035),
+            (side * 0.102, 0.035, -0.035),
+        ]
+        _add_tube_swept(bm, il_pts, [(0.016, 0.026), (0.014, 0.038), (0.013, 0.032), (0.018, 0.022)], segs=8)
+        # Ischial / pubic ring down to groin
+        pub_pts = [
+            (side * 0.102, 0.020, -0.035),
+            (side * 0.078, -0.015, -0.088),
+            (side * 0.036, 0.028, -0.082),
+            (side * 0.008, 0.052, -0.062),
+        ]
+        _add_tube_swept(bm, pub_pts, [(0.015, 0.015), (0.012, 0.013), (0.011, 0.012), (0.012, 0.014)], segs=7)
+
+
+def add_skeletal_foot(bm, ankle_pos, scale=1.0):
+    """Anatomical skeletal foot: calcaneus heel, tarsal arch, 5 metatarsals + bony toes."""
+    ax, ay, az = ankle_pos
+    s = scale
+    # Calcaneus (heel) & talus
+    add_ellipsoid(bm, (ax, ay - 0.026 * s, az - 0.032 * s), (0.022 * s, 0.034 * s, 0.022 * s), 8, 6)
+    add_ellipsoid(bm, (ax, ay + 0.012 * s, az - 0.018 * s), (0.026 * s, 0.028 * s, 0.020 * s), 8, 6)
+    # 5 splayed metatarsals + phalanges
+    for i in range(5):
+        t = (i - 2.0) / 2.0
+        ox = t * 0.028 * s
+        len_m = (0.092 - abs(t) * 0.016) * s
+        p0 = (ax + ox * 0.65, ay + 0.020 * s, az - 0.024 * s)
+        p1 = (ax + ox * 1.15, ay + 0.020 * s + len_m, az - 0.044 * s)
+        p2 = (ax + ox * 1.22, ay + 0.020 * s + len_m + 0.036 * s, az - 0.048 * s)
+        add_tapered_cyl(bm, p0, p1, 0.0075 * s, 0.0060 * s, 6)
+        add_tapered_cyl(bm, p1, p2, 0.0055 * s, 0.0032 * s, 5)
+
+
 def build_skeleton_warrior():
     clear_scene()
-    m_bone = make_mat("Bone", (0.76, 0.72, 0.62), 0.0, 0.68)
-    m_iron = make_mat("DarkIron", (0.28, 0.29, 0.33), 0.85, 0.42)
-    m_steel = make_mat("SteelBlade", (0.62, 0.65, 0.70), 0.92, 0.28)
-    m_cloth = make_mat("TatteredCloth", (0.22, 0.10, 0.09), 0.0, 0.90)
-    m_eye = make_mat("EyeGlow", (1.0, 0.35, 0.08), 0.0, 0.2, emission=(1.0, 0.38, 0.06), emission_str=4.5)
+    m_bone = make_mat("Bone", (0.58, 0.52, 0.42), 0.0, 0.78)
+    m_cavity = make_mat("DarkCavity", (0.015, 0.012, 0.010), 0.0, 0.98)
+    m_iron = make_mat("DarkIron", (0.24, 0.22, 0.21), 0.82, 0.56)
+    m_steel = make_mat("SteelBlade", (0.48, 0.49, 0.52), 0.90, 0.36)
+    m_wood = make_mat("AgedWood", (0.20, 0.14, 0.09), 0.0, 0.88)
+    m_cloth = make_mat("TatteredCloth", (0.15, 0.07, 0.06), 0.0, 0.94)
+    # Deep-socket tiny haunting pinpoint embers (subtle, not glowing cartoon marbles)
+    m_eye = make_mat("EyeGlow", (0.95, 0.42, 0.12), 0.0, 0.2, emission=(0.95, 0.36, 0.08), emission_str=2.2)
 
     root = make_pivot("Root")
-    torso = make_pivot("Torso", (0, 0, 0.92), root)
+    torso = make_pivot("Torso", (0.0, 0.0, 0.94), root)
 
-    # Anatomical ribcage, vertebrae, clavicles & sculpted pelvic girdle
+    # --- 1. Full Anatomical Spine, 10-Rib Cage, Clavicles, Scapulae & Pelvis ---
     bm = bmesh.new()
-    add_anatomical_ribcage(bm, z_start=0.17, count=5, width=0.185, depth=0.125)
-    # Pelvis ilium wings & sacrum
-    add_ellipsoid(bm, (-0.11, 0.0, 0.02), (0.095, 0.095, 0.075), 10, 8)
-    add_ellipsoid(bm, (0.11, 0.0, 0.02), (0.095, 0.095, 0.075), 10, 8)
-    add_box(bm, (0, -0.02, 0.01), (0.14, 0.09, 0.08), bevel=0.015)
-    # Clavicles & scapulae
-    add_tapered_cyl(bm, (0, 0.08, 0.50), (-0.22, 0.01, 0.50), 0.018, 0.015, 6)
-    add_tapered_cyl(bm, (0, 0.08, 0.50), (0.22, 0.01, 0.50), 0.018, 0.015, 6)
+    add_horror_ribcage_and_pelvis(bm, spine_z0=-0.02, rib_count=10)
     bm_to_obj("Ribcage", bm, m_bone, parent=torso)
 
-    # Layered Gothic pauldrons, gorget & riveted waist belt
+    # --- 2. Corroded Asymmetrical Rusted Armor ---
     bm = bmesh.new()
-    for sx in (-1.0, 1.0):
-        add_ellipsoid(bm, (sx * 0.25, 0.0, 0.51), (0.12, 0.125, 0.085), 12, 8)
-        add_ellipsoid(bm, (sx * 0.29, 0.0, 0.44), (0.095, 0.105, 0.055), 10, 6)
-        add_tapered_cyl(bm, (sx * 0.26, 0.0, 0.57), (sx * 0.31, -0.02, 0.65), 0.022, 0.004, 6)
-    add_tapered_cyl(bm, (0, 0.01, 0.52), (0, 0.02, 0.57), 0.11, 0.095, 12)
-    add_box(bm, (0, 0.02, 0.02), (0.34, 0.20, 0.065), bevel=0.012)
+    # Left shoulder: layered dented spiked pauldron
+    add_ellipsoid(bm, (-0.235, 0.005, 0.505), (0.105, 0.115, 0.072), 14, 10, rot_euler=(0.08, -0.22, 0.0))
+    add_ellipsoid(bm, (-0.268, 0.002, 0.435), (0.088, 0.098, 0.048), 12, 8, rot_euler=(0.05, -0.18, 0.0))
+    # Bent rusted pauldron spike
+    add_tapered_cyl(bm, (-0.245, -0.005, 0.562), (-0.295, -0.032, 0.655), 0.018, 0.003, 6)
+    # Right shoulder: shattered partial plate fragment + iron strap (exposes clavicle/scapula)
+    add_ellipsoid(bm, (0.225, -0.015, 0.502), (0.072, 0.082, 0.036), 10, 8, rot_euler=(-0.12, 0.35, 0.22))
+    # Crooked battered iron gorget
+    add_tapered_cyl(bm, (0.0, 0.012, 0.515), (0.006, 0.026, 0.560), 0.096, 0.078, 14)
+    # Corroded waist belt & buckle + dangling rusted chain links
+    add_box(bm, (0.0, 0.008, 0.015), (0.295, 0.175, 0.052), rot_euler=(0.04, 0.02, 0.0), bevel=0.008)
+    add_box(bm, (0.0, 0.100, 0.015), (0.068, 0.022, 0.068), bevel=0.006)
+    add_chain_hang(bm, (-0.125, 0.065, -0.02), links=4, link_h=0.065, radius=0.020)
+    add_chain_hang(bm, (0.115, -0.055, -0.02), links=3, link_h=0.062, radius=0.019)
+    sculpt_displace(bm, amp=0.006, freq=16.0, seed=4.7)
     bm_to_obj("Armor", bm, m_iron, parent=torso)
 
-    # Draped tattered battle tabard with organic displacement
+    # --- 3. Shredded, Ragged Grave-Cloth Strips ---
     bm = bmesh.new()
-    add_box(bm, (0, 0.095, -0.15), (0.22, 0.028, 0.36), bevel=0.006)
-    add_box(bm, (0, -0.095, -0.16), (0.24, 0.028, 0.38), bevel=0.006)
-    sculpt_displace(bm, amp=0.016, freq=7.5, seed=3.1, subdivs=1)
+    strips = [
+        # (x, y, z, w, thick, h, rot_euler)
+        (-0.062, 0.086, -0.17, 0.082, 0.012, 0.34, (0.06, 0.04, -0.05)),
+        ( 0.012, 0.090, -0.21, 0.092, 0.012, 0.42, (0.08, -0.02, 0.03)),
+        ( 0.078, 0.082, -0.14, 0.064, 0.012, 0.27, (0.05, -0.06, 0.08)),
+        (-0.058, -0.082, -0.19, 0.095, 0.012, 0.38, (-0.07, -0.03, 0.04)),
+        ( 0.048, -0.084, -0.16, 0.088, 0.012, 0.33, (-0.06, 0.05, -0.04)),
+    ]
+    for sx, sy, sz, sw, st, sh, srot in strips:
+        add_box(bm, (sx, sy, sz), (sw, st, sh), rot_euler=srot, bevel=0.003)
+    sculpt_displace(bm, amp=0.014, freq=9.5, seed=3.1, subdivs=2)
     bm_to_obj("Loincloth", bm, m_cloth, parent=torso)
 
-    # Sculpted Skull with recessed orbits & articulated jaw
-    head = make_pivot("Head", (0, 0.02, 0.59), torso)
+    # --- 4. Horror Skull + Pitch-Black Cavity + Articulated Jaw + Deep Pinpoint Embers ---
+    head = make_pivot("Head", (0.0, 0.032, 0.595), torso)
+    jaw_pivot_local = (0.0, -0.012, 0.072)
+    jaw = make_pivot("Jaw", jaw_pivot_local, head)
+
+    bm_skull = bmesh.new()
+    bm_cav = bmesh.new()
+    bm_jaw = bmesh.new()
+    add_horror_skull_and_jaw(bm_skull, bm_cav, bm_jaw, skull_center=(0.0, 0.0, 0.115),
+                             jaw_pivot_local=jaw_pivot_local, scale=0.96)
+    bm_to_obj("Skull", bm_skull, m_bone, parent=head)
+    bm_to_obj("SkullCavity", bm_cav, m_cavity, parent=head)
+    bm_to_obj("JawMesh", bm_jaw, m_bone, parent=jaw)
+
+    # Tiny deep-recessed pinpoint embers inside the pitch-black orbits
     bm = bmesh.new()
-    add_sculpted_skull(bm, (0, 0.0, 0.13), scale=1.05, jaw_drop=0.015)
-    bm_to_obj("Skull", bm, m_bone, parent=head)
-    bm = bmesh.new()
-    add_ellipsoid(bm, (-0.044, 0.102, 0.135), (0.020, 0.014, 0.016), segs=8, rings=6)
-    add_ellipsoid(bm, (0.044, 0.102, 0.135), (0.020, 0.014, 0.016), segs=8, rings=6)
+    add_ellipsoid(bm, (-0.036, 0.054, 0.116), (0.0055, 0.0045, 0.0055), segs=8, rings=6)
+    add_ellipsoid(bm, ( 0.036, 0.054, 0.116), (0.0055, 0.0045, 0.0055), segs=8, rings=6)
     bm_to_obj("Eyes", bm, m_eye, parent=head)
 
-    # Right Arm (humerus, elbow condyle, radius/ulna, clawed hand) + Gothic Broadsword
-    arm_r = make_pivot("ArmR", (0.26, 0.0, 0.48), torso)
+    # --- 5. Right Arm (ArmR -> ForearmR) + Battle-Notched Broadsword ---
+    arm_r = make_pivot("ArmR", (0.228, 0.0, 0.482), torso)
     bm = bmesh.new()
-    add_ellipsoid(bm, (0, 0, 0), (0.042, 0.042, 0.042), 8, 6)
-    add_tapered_cyl(bm, (0, 0, 0), (0.03, 0.08, -0.27), 0.032, 0.025, 8)
-    add_ellipsoid(bm, (0.03, 0.08, -0.27), (0.036, 0.036, 0.036), 8, 6)
-    add_tapered_cyl(bm, (0.02, 0.08, -0.27), (0.01, 0.28, -0.34), 0.022, 0.018, 7)
-    add_tapered_cyl(bm, (0.04, 0.08, -0.27), (0.03, 0.28, -0.34), 0.020, 0.016, 7)
-    add_clawed_hand(bm, (0.02, 0.26, -0.34), forward_dir=(0, 1, 0), curl=0.88, scale=1.08, side=1.0)
+    # Humerus with humeral head & distal elbow condyles
+    add_ellipsoid(bm, (0.0, 0.0, 0.0), (0.028, 0.028, 0.028), 10, 8)
+    add_anatomical_bone(bm, (0.0, 0.0, -0.01), (0.025, 0.035, -0.285),
+                        r_shaft=0.016, r_end0=0.025, r_end1=0.022,
+                        bow=(0.008, -0.006, 0.0), condyle_axis=(1.0, 0.0, 0.0), condyle1=0.012)
     bm_to_obj("ArmR_Bone", bm, m_bone, parent=arm_r)
-    bm = bmesh.new()
-    add_tapered_cyl(bm, (0.025, 0.16, -0.30), (0.02, 0.26, -0.335), 0.038, 0.034, 9)
-    add_box(bm, (0.02, 0.32, -0.34), (0.19, 0.032, 0.032), bevel=0.008)
-    add_tapered_cyl(bm, (0.02, 0.22, -0.34), (0.02, 0.32, -0.34), 0.022, 0.022, 8)
-    add_ellipsoid(bm, (0.02, 0.21, -0.34), (0.034, 0.034, 0.034), 8, 6)
-    bm_to_obj("SwordHilt", bm, m_iron, parent=arm_r)
-    bm = bmesh.new()
-    add_blade(bm, (0.02, 0.32, -0.32), length=0.86, width=0.092, thick=0.024)
-    bm_to_obj("SwordBlade", bm, m_steel, parent=arm_r, smooth=False)
 
-    # Left Arm + Clawed Hand + Iron-rimmed Battle Buckler
-    arm_l = make_pivot("ArmL", (-0.26, 0.0, 0.48), torso)
+    forearm_r = make_pivot("ForearmR", (0.025, 0.035, -0.285), arm_r)
     bm = bmesh.new()
-    add_ellipsoid(bm, (0, 0, 0), (0.042, 0.042, 0.042), 8, 6)
-    add_tapered_cyl(bm, (0, 0, 0), (-0.04, 0.08, -0.25), 0.032, 0.025, 8)
-    add_ellipsoid(bm, (-0.04, 0.08, -0.25), (0.035, 0.035, 0.035), 8, 6)
-    add_tapered_cyl(bm, (-0.04, 0.08, -0.25), (-0.02, 0.27, -0.30), 0.024, 0.020, 7)
-    add_clawed_hand(bm, (-0.02, 0.25, -0.30), forward_dir=(0, 1, 0), curl=0.85, scale=1.08, side=-1.0)
+    # Separate Radius & Ulna bones (real twin-bone forearm silhouette)
+    add_anatomical_bone(bm, (-0.009, 0.0, 0.0), (-0.008, 0.245, -0.055),
+                        r_shaft=0.010, r_end0=0.015, r_end1=0.013, bow=(-0.006, 0.0, 0.0))
+    add_anatomical_bone(bm, (0.010, -0.008, 0.006), (0.009, 0.245, -0.055),
+                        r_shaft=0.0095, r_end0=0.016, r_end1=0.012, bow=(0.005, 0.0, 0.0))
+    add_clawed_hand(bm, (0.0, 0.235, -0.055), forward_dir=(0, 1, 0), curl=0.92, scale=0.98, side=1.0)
+    bm_to_obj("ForearmR_Bone", bm, m_bone, parent=forearm_r)
+
+    # Corroded iron bracer + Broadsword Hilt (on ForearmR)
+    bm = bmesh.new()
+    add_tapered_cyl(bm, (0.0, 0.115, -0.026), (0.0, 0.220, -0.050), 0.032, 0.027, 10)
+    add_box(bm, (0.0, 0.295, -0.055), (0.195, 0.024, 0.026), rot_euler=(0.0, 0.04, 0.0), bevel=0.006)
+    add_tapered_cyl(bm, (0.0, 0.195, -0.055), (0.0, 0.295, -0.055), 0.017, 0.018, 8)
+    add_ellipsoid(bm, (0.0, 0.182, -0.055), (0.028, 0.026, 0.028), 8, 6)
+    sculpt_displace(bm, amp=0.003, freq=22.0, seed=9.1)
+    bm_to_obj("SwordHilt", bm, m_iron, parent=forearm_r)
+
+    # Battle-notched Broadsword Blade
+    bm = bmesh.new()
+    add_blade(bm, (0.0, 0.295, -0.038), length=0.88, width=0.086, thick=0.022)
+    sculpt_displace(bm, amp=0.0025, freq=18.0, seed=13.4, subdivs=1)
+    bm_to_obj("SwordBlade", bm, m_steel, parent=forearm_r, smooth=False)
+
+    # --- 6. Left Arm (ArmL -> ForearmL) + Splintered Wood & Iron Buckler ---
+    arm_l = make_pivot("ArmL", (-0.228, 0.0, 0.482), torso)
+    bm = bmesh.new()
+    add_ellipsoid(bm, (0.0, 0.0, 0.0), (0.028, 0.028, 0.028), 10, 8)
+    add_anatomical_bone(bm, (0.0, 0.0, -0.01), (-0.025, 0.035, -0.275),
+                        r_shaft=0.016, r_end0=0.025, r_end1=0.022,
+                        bow=(-0.008, -0.006, 0.0), condyle_axis=(1.0, 0.0, 0.0), condyle1=0.012)
     bm_to_obj("ArmL_Bone", bm, m_bone, parent=arm_l)
+
+    forearm_l = make_pivot("ForearmL", (-0.025, 0.035, -0.275), arm_l)
     bm = bmesh.new()
-    add_tapered_cyl(bm, (-0.03, 0.16, -0.275), (-0.02, 0.25, -0.295), 0.038, 0.034, 9)
-    add_tapered_cyl(bm, (-0.06, 0.30, -0.30), (-0.06, 0.36, -0.30), 0.28, 0.25, 16)
-    add_ellipsoid(bm, (-0.06, 0.37, -0.30), (0.08, 0.045, 0.08), 10, 8)
-    bm_to_obj("Buckler", bm, m_iron, parent=arm_l)
+    add_anatomical_bone(bm, (0.009, 0.0, 0.0), (0.008, 0.235, -0.042),
+                        r_shaft=0.010, r_end0=0.015, r_end1=0.013, bow=(0.006, 0.0, 0.0))
+    add_anatomical_bone(bm, (-0.010, -0.008, 0.006), (-0.009, 0.235, -0.042),
+                        r_shaft=0.0095, r_end0=0.016, r_end1=0.012, bow=(-0.005, 0.0, 0.0))
+    add_clawed_hand(bm, (0.0, 0.225, -0.042), forward_dir=(0, 1, 0), curl=0.88, scale=0.98, side=-1.0)
+    bm_to_obj("ForearmL_Bone", bm, m_bone, parent=forearm_l)
 
-    # Articulated skeletal legs with knee spikes, iron greaves & taloned feet
-    for name, sx in (("LegL", -0.115), ("LegR", 0.115)):
-        leg = make_pivot(name, (sx, 0, 0.90), root)
-        bm_b = bmesh.new()
-        bm_i = bmesh.new()
-        add_ellipsoid(bm_b, (0, 0, 0), (0.045, 0.045, 0.045), 8, 6)
-        add_tapered_cyl(bm_b, (0, 0, 0), (0, 0.025, -0.44), 0.038, 0.030, 8)
-        add_ellipsoid(bm_b, (0, 0.03, -0.44), (0.042, 0.045, 0.042), 8, 6)
-        add_tapered_cyl(bm_b, (0, 0.02, -0.44), (0, -0.02, -0.84), 0.030, 0.024, 8)
-        add_tapered_cyl(bm_i, (0, 0.01, -0.48), (0, -0.01, -0.80), 0.048, 0.039, 10)
-        add_tapered_cyl(bm_i, (0, 0.055, -0.44), (0, 0.125, -0.40), 0.020, 0.004, 6)
-        add_taloned_foot(bm_b, bm_i, (0, -0.02, -0.84), scale=1.08)
-        bm_to_obj(name + "_Mesh", bm_b, m_bone, parent=leg)
-        bm_to_obj(name + "_Greave", bm_i, m_iron, parent=leg)
+    # Splintered Wooden Buckler Planks (AgedWood)
+    bm = bmesh.new()
+    for pi in range(-2, 3):
+        px = -0.042 + pi * 0.088
+        ph = math.sqrt(max(0.04, 0.255 * 0.255 - (pi * 0.088) ** 2)) * 1.92
+        add_box(bm, (px, 0.268, -0.042), (0.082, 0.024, ph), bevel=0.004)
+    sculpt_displace(bm, amp=0.005, freq=14.0, seed=19.2, subdivs=1)
+    bm_to_obj("BucklerWood", bm, m_wood, parent=forearm_l)
 
+    # Corroded Iron Buckler Rim, Boss, Rivets & Bracer
+    bm = bmesh.new()
+    add_tapered_cyl(bm, (0.0, 0.115, -0.022), (0.0, 0.215, -0.040), 0.032, 0.027, 10)
+    # Iron rim ring made of 16 segments
+    rim_pts = []
+    for k in range(17):
+        a = (k / 16.0) * math.tau
+        rim_pts.append((-0.042 + math.cos(a) * 0.262, 0.272, -0.042 + math.sin(a) * 0.262))
+    _add_tube_swept(bm, rim_pts, [(0.016, 0.018)] * len(rim_pts), segs=6, cap_start=False, cap_end=False)
+    # Central iron boss + short spike
+    add_ellipsoid(bm, (-0.042, 0.292, -0.042), (0.072, 0.036, 0.072), 12, 8)
+    add_tapered_cyl(bm, (-0.042, 0.312, -0.042), (-0.042, 0.375, -0.042), 0.018, 0.003, 6)
+    sculpt_displace(bm, amp=0.004, freq=18.0, seed=21.3)
+    bm_to_obj("BucklerIron", bm, m_iron, parent=forearm_l)
+
+    # --- 7. Articulated 3-Joint Skeletal Legs (Leg -> Knee -> Foot) ---
+    for idx, (leg_n, knee_n, foot_n, sx) in enumerate((
+        ("LegL", "KneeL", "FootL", -0.104),
+        ("LegR", "KneeR", "FootR",  0.104),
+    )):
+        side = -1.0 if idx == 0 else 1.0
+        leg = make_pivot(leg_n, (sx, 0.005, 0.90), root)
+        knee = make_pivot(knee_n, (0.0, 0.022, -0.44), leg)
+        foot = make_pivot(foot_n, (0.0, -0.018, -0.41), knee)
+
+        # Femur (femoral neck + greater trochanter + bowed shaft + dual knee condyles + patella)
+        bm_thigh = bmesh.new()
+        add_ellipsoid(bm_thigh, (-side * 0.018, 0.0, 0.012), (0.026, 0.026, 0.026), 9, 7)
+        add_tapered_cyl(bm_thigh, (-side * 0.016, 0.0, 0.010), (side * 0.014, -0.004, -0.025), 0.016, 0.020, 7)
+        add_ellipsoid(bm_thigh, (side * 0.018, -0.006, -0.015), (0.022, 0.020, 0.026), 8, 6)
+        add_anatomical_bone(bm_thigh, (side * 0.010, 0.0, -0.025), (0.0, 0.022, -0.435),
+                            r_shaft=0.020, r_end0=0.026, r_end1=0.028,
+                            bow=(0.0, 0.014, 0.0), condyle_axis=(1.0, 0.0, 0.0), condyle1=0.016)
+        # Patella (kneecap)
+        add_ellipsoid(bm_thigh, (0.0, 0.052, -0.432), (0.022, 0.013, 0.024), 8, 6)
+        bm_to_obj(leg_n + "_Femur", bm_thigh, m_bone, parent=leg)
+
+        # Shin: Distinct Tibia + Slender Lateral Fibula
+        bm_shin = bmesh.new()
+        add_anatomical_bone(bm_shin, (0.0, 0.0, 0.0), (0.0, -0.016, -0.405),
+                            r_shaft=0.016, r_end0=0.027, r_end1=0.020,
+                            bow=(0.0, 0.006, 0.0), condyle_axis=(1.0, 0.0, 0.0), condyle0=0.014, condyle1=0.011)
+        add_anatomical_bone(bm_shin, (side * 0.022, -0.008, -0.030), (side * 0.018, -0.020, -0.395),
+                            r_shaft=0.0075, r_end0=0.012, r_end1=0.011, bow=(side * 0.004, 0.0, 0.0))
+        bm_to_obj(knee_n + "_Shin", bm_shin, m_bone, parent=knee)
+
+        # Asymmetrical corroded greaves (full cracked greave on left, partial strapped guard on right)
+        bm_grv = bmesh.new()
+        if idx == 0:
+            add_tapered_cyl(bm_grv, (0.0, 0.004, -0.045), (0.0, -0.012, -0.355), 0.040, 0.032, 10)
+            add_tapered_cyl(bm_grv, (0.0, 0.042, -0.025), (0.0, 0.095, 0.005), 0.015, 0.003, 6)
+        else:
+            add_tapered_cyl(bm_grv, (0.0, 0.006, -0.115), (0.0, -0.008, -0.315), 0.036, 0.030, 10)
+        sculpt_displace(bm_grv, amp=0.0035, freq=20.0, seed=31.0 + idx * 7.0)
+        bm_to_obj(knee_n + "_Greave", bm_grv, m_iron, parent=knee)
+
+        # Skeletal Foot
+        bm_ft = bmesh.new()
+        add_skeletal_foot(bm_ft, (0.0, 0.0, 0.0), scale=1.02)
+        bm_to_obj(foot_n + "_Mesh", bm_ft, m_bone, parent=foot)
+
+    # Bake cross-mesh raytraced AO + local curvature + height grime into COLOR_0
+    bake_vertex_ao_and_grime(max_dist=0.30, samples=28, grime_height=0.68, exclude_names=("Eyes",))
     export_glb_hierarchical(os.path.join(ENEMY_DIR, "skeleton_warrior.glb"))
 
 
@@ -1800,6 +2372,9 @@ if __name__ == "__main__":
         build_weapon_machinegun()
         build_weapon_astral_staff()
         print("All 3 new weapon .glb models exported successfully!")
+    elif "--only-skeleton" in sys.argv:
+        build_skeleton_warrior()
+        print("Skeleton Warrior .glb model exported successfully!")
     elif "--only-archer" in sys.argv:
         build_bone_archer()
         print("Bone Archer .glb model exported successfully!")

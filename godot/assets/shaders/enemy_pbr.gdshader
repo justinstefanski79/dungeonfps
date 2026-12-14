@@ -5,14 +5,25 @@ uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform sampler2D roughness_tex : filter_linear_mipmap, repeat_enable;
 uniform sampler2D ao_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2D emissive_tex : source_color, filter_linear_mipmap, repeat_enable;
 
 uniform vec4 tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
+uniform bool use_uv_maps = false;
+uniform bool use_emissive_map = false;
+uniform float emissive_strength : hint_range(0.0, 6.0) = 1.8;
 uniform float uv_scale = 1.65;
 uniform float normal_strength : hint_range(0.0, 3.0) = 1.35;
 uniform float metallic_val : hint_range(0.0, 1.0) = 0.0;
 uniform float roughness_scale : hint_range(0.2, 1.6) = 1.0;
 uniform vec3 rim_color : source_color = vec3(0.45, 0.36, 0.32);
 uniform float rim_strength : hint_range(0.0, 1.5) = 0.28;
+
+// Baked vertex-color weathering (R = raytraced AO, G = curvature/ridge, B = height grime)
+uniform float vertex_ao_strength : hint_range(0.0, 1.0) = 0.0;
+uniform vec3 cavity_color : source_color = vec3(0.055, 0.042, 0.030);
+uniform vec3 grime_color : source_color = vec3(0.075, 0.062, 0.048);
+uniform float ridge_highlight : hint_range(0.0, 0.5) = 0.0;
+uniform float mottle_strength : hint_range(0.0, 1.0) = 0.0;
 
 uniform float hit_flash : hint_range(0.0, 1.0) = 0.0;
 uniform float telegraph_glow : hint_range(0.0, 1.0) = 0.0;
@@ -27,6 +38,7 @@ uniform vec3 death_tint : source_color = vec3(1.0, 0.42, 0.06);
 varying vec3 v_local_pos;
 varying vec3 v_local_norm;
 varying vec3 v_world_pos;
+varying vec4 v_vert_col;
 
 float hash31(vec3 p) {
 	p = fract(p * 0.1031);
@@ -67,6 +79,7 @@ float fbm3(vec3 p) {
 void vertex() {
 	v_local_pos = VERTEX;
 	v_local_norm = normalize(NORMAL);
+	v_vert_col = COLOR;
 	vec3 world_p = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 
 	if (death_mode == 1 && death_progress > 0.001) {
@@ -104,13 +117,23 @@ vec4 tri_sample(sampler2D tex, vec3 p, vec3 w) {
 }
 
 void fragment() {
-	vec3 w = pow(abs(v_local_norm), vec3(4.0));
-	w /= max(w.x + w.y + w.z, 0.0001);
-
-	vec3 alb = tri_sample(albedo_tex, v_local_pos, w).rgb * tint.rgb;
-	vec3 nrm = tri_sample(normal_tex, v_local_pos, w).rgb;
-	float rgh = clamp(tri_sample(roughness_tex, v_local_pos, w).r * roughness_scale, 0.08, 0.98);
-	float ao = tri_sample(ao_tex, v_local_pos, w).r;
+	vec3 alb;
+	vec3 nrm;
+	float rgh;
+	float ao;
+	if (use_uv_maps) {
+		alb = texture(albedo_tex, UV).rgb * tint.rgb;
+		nrm = texture(normal_tex, UV).rgb;
+		rgh = clamp(texture(roughness_tex, UV).r * roughness_scale, 0.08, 0.98);
+		ao = texture(ao_tex, UV).r;
+	} else {
+		vec3 w = pow(abs(v_local_norm), vec3(4.0));
+		w /= max(w.x + w.y + w.z, 0.0001);
+		alb = tri_sample(albedo_tex, v_local_pos, w).rgb * tint.rgb;
+		nrm = tri_sample(normal_tex, v_local_pos, w).rgb;
+		rgh = clamp(tri_sample(roughness_tex, v_local_pos, w).r * roughness_scale, 0.08, 0.98);
+		ao = tri_sample(ao_tex, v_local_pos, w).r;
+	}
 
 	// Subtle Fresnel rim so enemy silhouettes read clearly in torchlit halls
 	float ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
@@ -119,7 +142,42 @@ void fragment() {
 	vec3 final_alb = alb * mix(0.68, 1.08, ao);
 	float final_met = metallic_val;
 	float final_rgh = rgh;
-	vec3 em = rim_color * fresnel * rim_strength;
+	float final_ao = ao;
+	float rim_mask = 1.0;
+
+	if (mottle_strength > 0.001) {
+		float mot = fbm3(v_local_pos * 7.2);
+		vec3 stain_tint = mix(vec3(0.62, 0.54, 0.42), vec3(1.06, 1.02, 0.94), smoothstep(0.25, 0.78, mot));
+		final_alb *= mix(vec3(1.0), stain_tint, mottle_strength);
+	}
+
+	if (vertex_ao_strength > 0.001) {
+		float bake_ao = mix(1.0, clamp(v_vert_col.r, 0.02, 1.0), vertex_ao_strength);
+		float bake_curv = v_vert_col.g;
+		float bake_grime = clamp(v_vert_col.b, 0.0, 1.0) * vertex_ao_strength;
+
+		// Crush & stain deep anatomical cavities (eye sockets, teeth gaps, ribcage interior)
+		float cav = pow(1.0 - bake_ao, 1.35);
+		final_alb = mix(final_alb, cavity_color, cav * 0.82);
+		final_alb *= mix(0.26, 1.04, bake_ao);
+
+		// Worn dry ridges catch subtle specular while crevices stay matte
+		float ridge = smoothstep(0.54, 0.90, bake_curv) * vertex_ao_strength;
+		final_alb *= (1.0 + ridge * ridge_highlight * 0.42);
+		final_rgh = clamp(final_rgh - ridge * ridge_highlight * 0.34 + cav * 0.24, 0.12, 0.98);
+
+		// Grave-soil grime creeping up shins & lower tattered hems
+		final_alb = mix(final_alb, grime_color, bake_grime * 0.60);
+		final_rgh = mix(final_rgh, 0.95, bake_grime * 0.55);
+
+		final_ao = min(ao, bake_ao);
+		rim_mask = smoothstep(0.22, 0.80, bake_ao);
+	}
+
+	vec3 em = rim_color * fresnel * rim_strength * rim_mask;
+	if (use_emissive_map) {
+		em += texture(emissive_tex, UV).rgb * emissive_strength;
+	}
 	em += vec3(1.0, 0.25, 0.14) * hit_flash * 2.2;
 	em += telegraph_color * fresnel * telegraph_glow * 1.45;
 
@@ -170,8 +228,8 @@ void fragment() {
 	ALBEDO = final_alb;
 	METALLIC = final_met;
 	ROUGHNESS = final_rgh;
-	AO = ao;
-	AO_LIGHT_AFFECT = 0.72;
+	AO = final_ao;
+	AO_LIGHT_AFFECT = 0.85;
 	NORMAL_MAP = nrm;
 	NORMAL_MAP_DEPTH = normal_strength;
 	EMISSION = em;

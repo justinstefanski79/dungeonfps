@@ -9,6 +9,16 @@ enum CellType { SOLID, FLOOR, LAVA, STAIRS_N, STAIRS_S, STAIRS_E, STAIRS_W, PILL
 enum MatId { STONE_BRICK, FLAGSTONE, MOSS_STONE, OBSIDIAN_RUNE, FORGED_IRON, LAVA, DARK_SLATE, CONCRETE_WALL, FACILITY_FLOOR, STEEL_PANEL, HAZARD_FLOOR }
 
 const LEVEL_META := {
+	-4: {
+		"episode": "SURFACE OUTPOST",
+		"code": "S0",
+		"title": "Perimeter Approach",
+		"theme": "facility",
+		"exit_mode": "exit_switch",
+		"ambient": "facility",
+		"has_sky": true,
+		"dusk_storm": true,
+	},
 	-3: {
 		"episode": "SURFACE OUTPOST",
 		"code": "S1",
@@ -101,6 +111,7 @@ const LEVEL_TITLES := [
 ]
 
 const SURFACE_SECTOR_NAMES := {
+	-4: ["Perimeter Roadblock", "Outer Compound Yard", "Generator Yard", "Watchtower Catwalk", "East Guardhouse", "Main Blast Gate", "Entry Airlock"],
 	-3: ["Surface Courtyard", "Security Checkpoint", "Research Wing", "Armory Corridor", "Power Substation", "Excavation Airlock", "Excavation Lift Bay"],
 	-2: ["Relay Courtyard", "Perimeter Ring", "Comms Array", "Security Bay", "Control Corridor", "Airlock Gate", "Relay Lift Bay"],
 	-1: ["Cryo Entry", "Central Holo-Hub", "Containment Lab", "Server Vault", "Specimen Wing", "Quarantine Gate", "Research Lift Bay"],
@@ -135,7 +146,13 @@ var key_pos: Vector3 = Vector3.ZERO
 var boss_pos: Vector3 = Vector3.ZERO
 var exit_pos: Vector3 = Vector3.ZERO
 var emergency_case_pos: Vector3 = Vector3.ZERO
+var power_switch_pos: Vector3 = Vector3.ZERO
+var power_restored: bool = true
 var exit_activated: bool = false
+var _power_beacon_light: OmniLight3D = null
+var _gate_beacon_light: OmniLight3D = null
+var _power_floodlights: Array = []
+var _powered_door_cells: Dictionary = {}
 
 var enemy_spawns: Array = []
 var pickup_spawns: Array = []
@@ -173,6 +190,8 @@ var _torch_count: int = 0
 var _prop_count: int = 0
 var _env_decal_count: int = 0
 var _dread_prop_count: int = 0
+var _facility_aging_applied: bool = false
+var _dungeon_aging_applied: bool = false
 
 
 func _idx(x: int, z: int) -> int:
@@ -332,15 +351,50 @@ func _make_triplanar_mat(folder: String, uv_scale: float, tint: Color = Color.WH
 	return mat
 
 
+func _apply_crypt_patina(mat: ShaderMaterial, boost: float, weather: float, streak: float,
+		patina: Color, grime_h: float, grime_s: float, soot: float, damp: float) -> ShaderMaterial:
+	mat.set_shader_parameter("albedo_boost", boost)
+	mat.set_shader_parameter("weathering_strength", weather)
+	mat.set_shader_parameter("streak_strength", streak)
+	mat.set_shader_parameter("patina_color", patina)
+	mat.set_shader_parameter("floor_grime_height", grime_h)
+	mat.set_shader_parameter("floor_grime_strength", grime_s)
+	mat.set_shader_parameter("ceiling_soot_strength", soot)
+	mat.set_shader_parameter("damp_sheen_strength", damp)
+	return mat
+
+
 func _init_materials_and_models() -> void:
-	_materials[MatId.STONE_BRICK] = _make_triplanar_mat("stone_brick", 0.24, Color(0.95, 0.93, 0.92), 1.35, 0.0, 1.0)
-	_materials[MatId.FLAGSTONE]   = _make_triplanar_mat("flagstone",   0.26, Color(0.95, 0.94, 0.96), 1.25, 0.0, 0.95)
-	_materials[MatId.MOSS_STONE]  = _make_triplanar_mat("moss_stone",  0.26, Color(0.92, 0.98, 0.90), 1.30, 0.0, 1.0)
-	var obs_tint := Color(1.0, 0.78, 0.74) if current_level == 5 else Color(0.90, 0.88, 0.98)
+	# Biome-aware crypt patina color (damp moss/ash in crypts/catacombs, scorched rust/soot in foundry/throne)
+	var stone_pat := Color(0.14, 0.26, 0.16) if current_level == 2 else (
+		Color(0.28, 0.14, 0.09) if (current_level == 3 or current_level == 5) else Color(0.20, 0.22, 0.15)
+	)
+	_materials[MatId.STONE_BRICK] = _apply_crypt_patina(
+		_make_triplanar_mat("stone_brick", 0.24, Color(0.88, 0.85, 0.82), 1.62, 0.0, 1.06),
+		1.16, 0.92, 0.95, stone_pat, 2.15, 0.70, 0.72, 0.66
+	)
+	_materials[MatId.FLAGSTONE] = _apply_crypt_patina(
+		_make_triplanar_mat("flagstone", 0.26, Color(0.86, 0.84, 0.82), 1.52, 0.0, 0.98),
+		1.14, 0.92, 0.0, Color(0.19, 0.17, 0.13), 1.65, 0.56, 0.0, 0.74
+	)
+	_materials[MatId.MOSS_STONE] = _apply_crypt_patina(
+		_make_triplanar_mat("moss_stone", 0.26, Color(0.84, 0.90, 0.82), 1.58, 0.0, 1.04),
+		1.12, 0.96, 0.90, Color(0.12, 0.26, 0.11), 2.25, 0.74, 0.65, 0.72
+	)
+	var obs_tint := Color(0.94, 0.72, 0.68) if current_level == 5 else Color(0.84, 0.82, 0.92)
 	var obs_em := 4.6 if current_level == 5 else (3.6 if current_level >= 3 else 3.0)
-	_materials[MatId.OBSIDIAN_RUNE] = _make_triplanar_mat("obsidian_rune", 0.24, obs_tint, 1.25, 0.15, 0.85, true, obs_em)
-	_materials[MatId.FORGED_IRON] = _make_triplanar_mat("forged_iron", 0.55, Color(0.92, 0.92, 0.96), 1.0, 0.82, 0.85)
-	_materials[MatId.DARK_SLATE]  = _make_triplanar_mat("stone_brick", 0.20, Color(0.50, 0.49, 0.55), 1.15, 0.0, 1.08)
+	_materials[MatId.OBSIDIAN_RUNE] = _apply_crypt_patina(
+		_make_triplanar_mat("obsidian_rune", 0.24, obs_tint, 1.45, 0.15, 0.90, true, obs_em),
+		1.18, 0.72, 0.64, Color(0.22, 0.12, 0.10), 1.85, 0.60, 0.62, 0.48
+	)
+	_materials[MatId.FORGED_IRON] = _apply_crypt_patina(
+		_make_triplanar_mat("forged_iron", 0.55, Color(0.82, 0.80, 0.84), 1.25, 0.80, 0.96),
+		1.14, 0.84, 0.76, Color(0.36, 0.16, 0.07), 1.75, 0.62, 0.52, 0.34
+	)
+	_materials[MatId.DARK_SLATE] = _apply_crypt_patina(
+		_make_triplanar_mat("stone_brick", 0.20, Color(0.45, 0.44, 0.48), 1.40, 0.0, 1.12),
+		1.14, 0.86, 0.74, Color(0.15, 0.15, 0.13), 1.95, 0.66, 0.76, 0.54
+	)
 
 	var lava_mat := ShaderMaterial.new()
 	lava_mat.shader = load("res://assets/shaders/lava_flow.gdshader")
@@ -389,7 +443,7 @@ func _spawn_model(mname: String, pos: Vector3, rot_y: float = 0.0, scl: Vector3 
 
 
 func build_dungeon(level_num: int = 1) -> void:
-	var lv := clampi(level_num, -3, 5)
+	var lv := clampi(level_num, -4, 5)
 	# Surface S2-S4 (-2, -1, 0) and Crypts L1-L5 (1..5) load curated, editable procedural campaign JSONs
 	# Surface S1 (-3: Outpost Blackspire) remains our handcrafted intro level
 	var cpath := ""
@@ -440,6 +494,12 @@ func build_dungeon(level_num: int = 1) -> void:
 	boss_info = {}
 	exit_pos = Vector3.ZERO
 	emergency_case_pos = Vector3.ZERO
+	power_switch_pos = Vector3.ZERO
+	power_restored = true
+	_power_beacon_light = null
+	_gate_beacon_light = null
+	_power_floodlights.clear()
+	_powered_door_cells.clear()
 	exit_activated = false
 	gate_open = false
 	secret_open = false
@@ -447,6 +507,8 @@ func build_dungeon(level_num: int = 1) -> void:
 	_prop_count = 0
 	_env_decal_count = 0
 	_dread_prop_count = 0
+	_facility_aging_applied = false
+	_dungeon_aging_applied = false
 
 	_init_materials_and_models()
 	cells.resize(GRID_W * GRID_H)
@@ -463,6 +525,7 @@ func build_dungeon(level_num: int = 1) -> void:
 		}
 
 	match current_level:
+		-4: _carve_level_s0()
 		-3: _carve_level_0()
 		0: _carve_level_0()
 		1: _carve_level_1()
@@ -500,6 +563,107 @@ func _build_water_zones() -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 		mi.position = Vector3((x0 + x1) * 0.5, fy, (z0 + z1) * 0.5)
+
+
+func _carve_level_s0() -> void:
+	# Act I Prologue, Surface S0: Perimeter Approach — stormy dusk exterior infiltration
+	# Player must restore auxiliary power in the West Generator Shed, then retrieve the
+	# Perimeter Keycard from the East Guardhouse to breach the Main Blast Gate into S1.
+	power_restored = false
+
+	# Sector 0: Perimeter Roadblock (Open-sky south approach, safe spawn sightline through dusk fog)
+	_carve_rect(15, 36, 23, 44, 0.0, 7.2, 0, MatId.CONCRETE_WALL, MatId.FACILITY_FLOOR, MatId.CONCRETE_WALL, CellType.FLOOR, true)
+	_carve_rect(17, 35, 21, 35, 0.0, 7.2, 0, MatId.CONCRETE_WALL, MatId.HAZARD_FLOOR, MatId.CONCRETE_WALL, CellType.FLOOR, true)
+	player_start = cell_center(19, 42)
+
+	# Sector 1: Outer Compound Yard (Wide open-sky foggy courtyard, 2 prowling Crypt Hounds)
+	_carve_rect(11, 25, 28, 34, 0.0, 7.6, 1, MatId.CONCRETE_WALL, MatId.FACILITY_FLOOR, MatId.CONCRETE_WALL, CellType.FLOOR, true)
+	for p in [[14, 29], [25, 29], [16, 33], [22, 33]]:
+		cells[_idx(p[0], p[1])].type = CellType.PILLAR
+
+	# Sector 3: Watchtower Catwalk (Elevated open-sky concrete overlook on NW side of yard)
+	_carve_rect(12, 22, 16, 24, 1.2, 7.6, 3, MatId.CONCRETE_WALL, MatId.STEEL_PANEL, MatId.CONCRETE_WALL, CellType.FLOOR, true)
+	cells[_idx(13, 25)].type = CellType.STAIRS_N
+	cells[_idx(13, 25)].floor_mat = MatId.HAZARD_FLOOR
+	cells[_idx(14, 25)].type = CellType.STAIRS_N
+	cells[_idx(14, 25)].floor_mat = MatId.HAZARD_FLOOR
+
+	# Sector 2: West Generator Yard (open-sky alley) + Roofed Generator Shed + Auxiliary Breaker Switch
+	_carve_rect(7, 26, 10, 32, 0.0, 6.8, 2, MatId.CONCRETE_WALL, MatId.FACILITY_FLOOR, MatId.CONCRETE_WALL, CellType.FLOOR, true)
+	_carve_rect(3, 21, 9, 25, 0.0, 4.2, 2, MatId.STEEL_PANEL, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL, CellType.FLOOR, false)
+	# Secret Maintenance Culvert behind Generator Shed
+	_carve_rect(1, 21, 1, 24, 0.0, 3.6, 2, MatId.STEEL_PANEL, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL, CellType.FLOOR, false)
+	cells[_idx(2, 23)] = {
+		"type": CellType.SECRET_WALL, "floor_h": 0.0, "ceil_h": 3.6, "sector_id": 2,
+		"wall_mat": MatId.STEEL_PANEL, "floor_mat": MatId.HAZARD_FLOOR, "ceil_mat": MatId.STEEL_PANEL,
+		"open_sky": false,
+	}
+	secret_pos = cell_center(2, 23)
+	power_switch_pos = cell_center(4, 22)
+
+	# Sector 4: East Guardhouse & Loading Dock (Roofed building; viewports face yard; powered shutter blocks entry)
+	_carve_rect(30, 24, 36, 32, 0.0, 4.2, 4, MatId.CONCRETE_WALL, MatId.FACILITY_FLOOR, MatId.STEEL_PANEL, CellType.FLOOR, false)
+	# Glass viewports along x = 29 so player can spot the glowing Keycard inside before restoring power
+	for wz in [26, 28]:
+		cells[_idx(29, wz)] = {
+			"type": CellType.WINDOW, "floor_h": 0.0, "ceil_h": 4.2, "sector_id": 4,
+			"wall_mat": MatId.CONCRETE_WALL, "floor_mat": MatId.FACILITY_FLOOR, "ceil_mat": MatId.STEEL_PANEL,
+			"open_sky": false,
+		}
+	# Powered Security Shutter at (29, 30) — requires Auxiliary Breaker Switch in West Generator Shed
+	cells[_idx(29, 30)] = {
+		"type": CellType.DOOR, "floor_h": 0.0, "ceil_h": 4.2, "sector_id": 4,
+		"wall_mat": MatId.STEEL_PANEL, "floor_mat": MatId.HAZARD_FLOOR, "ceil_mat": MatId.STEEL_PANEL,
+		"open_sky": false,
+	}
+	_powered_door_cells[_idx(29, 30)] = true
+	key_pos = cell_center(34, 25)
+
+	# Sector 5: Main Blast Gate (N/S passage requiring Power Restored + Perimeter Keycard)
+	_carve_rect(18, 20, 20, 24, 0.0, 4.6, 5, MatId.STEEL_PANEL, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL, CellType.FLOOR, false)
+	for x in range(18, 21):
+		cells[_idx(x, 21)].type = CellType.LOCKED_GATE
+	gate_pos = cell_center(19, 21)
+
+	# Sector 6: Entry Airlock (Inside the facility perimeter — transition switch into S1 Outpost Blackspire)
+	_carve_rect(15, 13, 23, 19, 0.0, 4.8, 6, MatId.CONCRETE_WALL, MatId.FACILITY_FLOOR, MatId.STEEL_PANEL, CellType.FLOOR, false)
+	_carve_rect(18, 13, 20, 15, 0.0, 4.8, 6, MatId.STEEL_PANEL, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL, CellType.FLOOR, false)
+	for p in [[16, 17], [22, 17]]:
+		cells[_idx(p[0], p[1])].type = CellType.PILLAR
+	exit_pos = cell_center(19, 14)
+	boss_pos = exit_pos
+	boss_info = {}
+
+	# Tense & sparse exterior infiltration: 7 enemies total (4 Skeleton Warriors + 3 Crypt Hounds)
+	enemy_spawns = [
+		# Sector 1: 2 Crypt Hounds prowling the fog-shrouded outer yard
+		[3, cell_center(17, 29), 1], [3, cell_center(23, 27), 1],
+		# Sector 2: 2 Skeleton Warriors guarding the Generator Yard & Shed
+		[0, cell_center(9, 28), 2], [0, cell_center(6, 23), 2],
+		# Sector 4: 1 Skeleton Warrior + 1 Crypt Hound inside the East Guardhouse
+		[0, cell_center(33, 27), 4], [3, cell_center(34, 30), 4],
+		# Sector 6: 1 Skeleton Warrior ambushing inside the Entry Airlock
+		[0, cell_center(19, 17), 6],
+	]
+
+	weapon_spawns = []
+
+	pickup_spawns = [
+		[1, cell_center(16, 40)], [2, cell_center(22, 40)],
+		[1, cell_center(14, 23)],
+		[2, cell_center(1, 22)], [1, cell_center(1, 23)],
+		[1, cell_center(31, 25)], [2, cell_center(35, 31)],
+		[1, cell_center(16, 15)],
+	]
+
+	urn_spawns = [
+		[cell_center(16, 38), 1], [cell_center(22, 38), 2],
+		[cell_center(12, 33), 1], [cell_center(27, 33), 3],
+		[cell_center(8, 31), 1], [cell_center(4, 24), 2],
+		[cell_center(31, 31), 3], [cell_center(35, 28), 1],
+	]
+
+	trap_spawns = []
 
 
 func _carve_level_0() -> void:
@@ -1474,6 +1638,7 @@ func _build_custom_doors_and_windows() -> void:
 					"col": dsb,
 					"door_h": door_h,
 					"is_open": false,
+					"requires_power": _powered_door_cells.has(cidx),
 				})
 
 
@@ -1549,7 +1714,10 @@ func _dress_architecture_and_lighting() -> void:
 	var moss_mat: Material = _materials[MatId.MOSS_STONE]
 	var obs_mat: Material = _materials[MatId.OBSIDIAN_RUNE]
 	if is_facility_theme():
-		_dress_facility_level_0()
+		if current_level == -4:
+			_dress_facility_level_s0()
+		else:
+			_dress_facility_level_0()
 	elif current_level == 1:
 		_spawn_model("vault_arch", Vector3(7.0 * CELL_SIZE, 2.2, 33.5 * CELL_SIZE), 0.0, Vector3(1.0, 1.0, 1.0), stone_mat)
 		_spawn_model("vault_arch", Vector3(7.0 * CELL_SIZE, 2.2, 31.0 * CELL_SIZE), 0.0, Vector3(1.0, 1.0, 1.0), stone_mat)
@@ -1741,17 +1909,98 @@ func _spawn_facility_light(pos: Vector3, col: Color, energy: float, lrange: floa
 	_torch_count += 1
 
 
-func _spawn_world_label(pos: Vector3, text: String, col: Color, rot_y: float = 0.0, pixel_sz: float = 0.005) -> void:
+func _spawn_mounted_sign(pos: Vector3, text: String, accent_col: Color, rot_y: float = 0.0,
+		width: float = 1.9, height: float = 0.68, with_posts: bool = false, post_len: float = 0.52) -> Node3D:
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = rot_y
+	add_child(root)
+
+	# Outer steel frame
+	var frame_mat := StandardMaterial3D.new()
+	frame_mat.albedo_color = Color(0.14, 0.15, 0.17)
+	frame_mat.metallic = 0.72
+	frame_mat.roughness = 0.52
+	var frame := MeshInstance3D.new()
+	var fbox := BoxMesh.new()
+	fbox.size = Vector3(width + 0.08, height + 0.08, 0.036)
+	frame.mesh = fbox
+	frame.material_override = frame_mat
+	frame.position = Vector3(0.0, 0.0, 0.018)
+	root.add_child(frame)
+
+	# Dark weathered enamel backing plate
+	var plate_mat := StandardMaterial3D.new()
+	plate_mat.albedo_color = Color(0.08, 0.09, 0.11)
+	plate_mat.metallic = 0.35
+	plate_mat.roughness = 0.62
+	var plate := MeshInstance3D.new()
+	var pbox := BoxMesh.new()
+	pbox.size = Vector3(width, height, 0.026)
+	plate.mesh = pbox
+	plate.material_override = plate_mat
+	plate.position = Vector3(0.0, 0.0, 0.038)
+	root.add_child(plate)
+
+	# Top & bottom accent trim strips (subtle glow so signage reads through dusk fog)
+	var trim_mat := StandardMaterial3D.new()
+	trim_mat.albedo_color = accent_col.darkened(0.25)
+	trim_mat.emission_enabled = true
+	trim_mat.emission = accent_col
+	trim_mat.emission_energy_multiplier = 0.55
+	trim_mat.roughness = 0.45
+	for sy in [-1.0, 1.0]:
+		var strip := MeshInstance3D.new()
+		var sbox := BoxMesh.new()
+		sbox.size = Vector3(width - 0.06, 0.032, 0.014)
+		strip.mesh = sbox
+		strip.material_override = trim_mat
+		strip.position = Vector3(0.0, sy * (height * 0.5 - 0.032), 0.052)
+		root.add_child(strip)
+
+	# 4 corner mounting bolts
+	var bolt_mesh := CylinderMesh.new()
+	bolt_mesh.top_radius = 0.018
+	bolt_mesh.bottom_radius = 0.018
+	bolt_mesh.height = 0.024
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			var bolt := MeshInstance3D.new()
+			bolt.mesh = bolt_mesh
+			bolt.material_override = frame_mat
+			bolt.rotation.x = PI * 0.5
+			bolt.position = Vector3(sx * (width * 0.5 - 0.055), sy * (height * 0.5 - 0.055), 0.052)
+			root.add_child(bolt)
+
+	# Optional steel mounting stanchions for equipment-bolted plaques
+	if with_posts:
+		var post_mesh := CylinderMesh.new()
+		post_mesh.top_radius = 0.024
+		post_mesh.bottom_radius = 0.028
+		post_mesh.height = post_len
+		for sx in [-1.0, 1.0]:
+			var post := MeshInstance3D.new()
+			post.mesh = post_mesh
+			post.material_override = frame_mat
+			post.position = Vector3(sx * minf(width * 0.34, 0.48), -(height * 0.5 + post_len * 0.5 - 0.03), 0.018)
+			root.add_child(post)
+
+	# Stenciled text printed flush on the sign face
 	var lbl := Label3D.new()
 	lbl.text = text
-	lbl.position = pos
-	lbl.rotation.y = rot_y
-	lbl.pixel_size = pixel_sz
-	lbl.font_size = 44
-	lbl.outline_size = 10
-	lbl.modulate = col
+	lbl.position = Vector3(0.0, 0.0, 0.056)
+	lbl.pixel_size = clampf(height * 0.0056, 0.0028, 0.0046)
+	lbl.font_size = 40
+	lbl.outline_size = 6
+	lbl.outline_modulate = Color(0.02, 0.02, 0.03, 0.9)
+	lbl.modulate = accent_col.lerp(Color(0.96, 0.97, 0.98), 0.25)
 	lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
-	add_child(lbl)
+	root.add_child(lbl)
+	return root
+
+
+func _spawn_world_label(pos: Vector3, text: String, col: Color, rot_y: float = 0.0, pixel_sz: float = 0.005) -> void:
+	_spawn_mounted_sign(pos, text, col, rot_y, maxf(1.5, pixel_sz * 340.0), maxf(0.56, pixel_sz * 120.0), false)
 
 
 func _spawn_facility_prop(kind: String, pos: Vector3, rot_y: float = 0.0, add_collision: bool = true) -> Node3D:
@@ -1808,6 +2057,165 @@ func _spawn_facility_prop(kind: String, pos: Vector3, rot_y: float = 0.0, add_co
 	return inst
 
 
+func _spawn_floodlight_tower(base_pos: Vector3, target_pos: Vector3, col: Color,
+		spot_energy: float = 11.5, spot_range: float = 34.0, spot_angle: float = 42.0,
+		starts_on: bool = true) -> SpotLight3D:
+	# Industrial floodlight pole + housing + downward volumetric beam
+	var pole := MeshInstance3D.new()
+	var pmesh := CylinderMesh.new()
+	pmesh.top_radius = 0.09
+	pmesh.bottom_radius = 0.14
+	pmesh.height = 6.2
+	pole.mesh = pmesh
+	pole.material_override = _materials[MatId.FORGED_IRON]
+	pole.position = base_pos + Vector3(0.0, 3.1, 0.0)
+	add_child(pole)
+
+	var head := MeshInstance3D.new()
+	var hmesh := BoxMesh.new()
+	hmesh.size = Vector3(0.72, 0.34, 0.42)
+	head.mesh = hmesh
+	var lens_mat := StandardMaterial3D.new()
+	lens_mat.albedo_color = col
+	lens_mat.emission_enabled = true
+	lens_mat.emission = col
+	lens_mat.emission_energy_multiplier = 4.2 if starts_on else 0.25
+	head.material_override = lens_mat
+	head.position = base_pos + Vector3(0.0, 6.25, 0.0)
+	add_child(head)
+	head.look_at(target_pos, Vector3.UP)
+
+	var spot := SpotLight3D.new()
+	spot.position = base_pos + Vector3(0.0, 6.1, 0.0)
+	spot.light_color = col
+	spot.light_energy = spot_energy
+	spot.light_volumetric_fog_energy = 2.8
+	spot.spot_range = spot_range
+	spot.spot_attenuation = 1.15
+	spot.spot_angle = spot_angle
+	spot.spot_angle_attenuation = 1.6
+	spot.shadow_enabled = true
+	spot.visible = starts_on
+	add_child(spot)
+	spot.look_at(target_pos, Vector3.UP)
+	if not starts_on:
+		_power_floodlights.append(spot)
+	return spot
+
+
+func _dress_facility_level_s0() -> void:
+	# 1. Sector 0: Perimeter Roadblock — crates, security kiosk, warning sign & roadblock floodlight
+	for cp in [
+		[cell_center(16, 41), 0.15], [cell_center(22, 41), -0.22],
+		[cell_center(16, 37), 0.08], [cell_center(22, 37), -0.15],
+	]:
+		_spawn_facility_prop("supply_crate", cp[0], float(cp[1]))
+	_spawn_facility_prop("comm_terminal", cell_center(17, 36) + Vector3(0.0, 0.0, 0.35), 0.0)
+	_spawn_facility_prop("facility_console", cell_center(21, 36) + Vector3(0.0, 0.0, 0.35), 0.0)
+	# Bolted concrete-wall signs flanking the perimeter roadblock opening (flush on z = 36 wall face)
+	_spawn_mounted_sign(Vector3(16.5 * CELL_SIZE, 2.35, 36.0 * CELL_SIZE + 0.02),
+		"OUTPOST BLACKSPIRE\nPERIMETER CHECKPOINT", Color(1.0, 0.78, 0.42), 0.0, 2.15, 0.76, false)
+	_spawn_mounted_sign(Vector3(22.5 * CELL_SIZE, 2.35, 36.0 * CELL_SIZE + 0.02),
+		"AUX POWER OFFLINE\nWEST GENERATOR YARD", Color(1.0, 0.46, 0.28), 0.0, 2.05, 0.72, false)
+
+	# 2. Sector 1: Outer Compound Yard — cover crates, perimeter signposting & floodlight towers
+	for cp in [
+		[cell_center(13, 31), 0.25], [cell_center(26, 31), -0.2],
+		[cell_center(15, 26), 0.1], [cell_center(24, 26), -0.35],
+		[cell_center(19, 30), 0.4],
+	]:
+		_spawn_facility_prop("supply_crate", cp[0], float(cp[1]))
+
+	# Main Blast Gate sign bolted flush to the concrete wall beside the gate & above the lintel
+	_spawn_mounted_sign(Vector3(19.5 * CELL_SIZE, 5.15, 25.0 * CELL_SIZE + 0.02),
+		"MAIN FACILITY GATE\nPOWER + KEYCARD REQUIRED", Color(1.0, 0.38, 0.28), 0.0, 2.65, 0.84, false)
+	_spawn_mounted_sign(Vector3(17.5 * CELL_SIZE, 2.15, 25.0 * CELL_SIZE + 0.02),
+		"GATE SEALED\nRESTORE BREAKER", Color(1.0, 0.42, 0.26), 0.0, 1.75, 0.64, false)
+	_gate_beacon_light = OmniLight3D.new()
+	_gate_beacon_light.position = gate_pos + Vector3(0.0, 3.4, 1.8)
+	_gate_beacon_light.light_color = Color(1.0, 0.22, 0.14)
+	_gate_beacon_light.light_energy = 3.8
+	_gate_beacon_light.omni_range = 12.0
+	_gate_beacon_light.shadow_enabled = false
+	add_child(_gate_beacon_light)
+
+	# 3. Sector 2: West Generator Yard & Shed — generators, server rack & Auxiliary Breaker Switch
+	_spawn_facility_prop("power_generator", cell_center(4, 24), PI * 0.5)
+	_spawn_facility_prop("power_generator", cell_center(6, 21), 0.0)
+	_spawn_facility_prop("server_rack", cell_center(8, 21), 0.0)
+	_spawn_facility_prop("supply_crate", cell_center(8, 30), 0.2)
+	_spawn_facility_prop("facility_console", power_switch_pos + Vector3(0.0, 0.0, -0.45), 0.0)
+	# Equipment plaque bolted directly onto the top of the Auxiliary Breaker console
+	_spawn_mounted_sign(power_switch_pos + Vector3(0.0, 1.68, -0.52),
+		"AUX POWER BREAKER\n[E] RESTORE POWER", Color(1.0, 0.36, 0.24), 0.0, 1.48, 0.58, true, 0.42)
+	_power_beacon_light = OmniLight3D.new()
+	_power_beacon_light.position = power_switch_pos + Vector3(0.0, 2.2, 0.2)
+	_power_beacon_light.light_color = Color(1.0, 0.22, 0.14)
+	_power_beacon_light.light_energy = 4.4
+	_power_beacon_light.omni_range = 12.0
+	_power_beacon_light.shadow_enabled = false
+	add_child(_power_beacon_light)
+	# Subtle light inside secret culvert
+	_spawn_facility_light(Vector3(1.5 * CELL_SIZE, 3.4, 22.5 * CELL_SIZE), Color(0.42, 0.80, 0.96), 2.2, 9.0, PI * 0.5, false)
+
+	# 4. Sector 3: Watchtower Catwalk
+	_spawn_facility_prop("comm_terminal", cell_center(15, 22) + Vector3(0.0, 1.2, -0.35), 0.0)
+	_spawn_facility_prop("supply_crate", cell_center(12, 22) + Vector3(0.0, 1.2, 0.0), 0.3)
+
+	# 5. Sector 4: East Guardhouse — security desks, monitors, Perimeter Keycard & wall-mounted shutter sign
+	_spawn_facility_prop("wall_monitor_bank", cell_center(33, 24) + Vector3(0.0, 0.0, -0.65), 0.0)
+	_spawn_facility_prop("facility_console", key_pos + Vector3(0.0, 0.0, -0.55), 0.0)
+	_spawn_facility_prop("comm_terminal", cell_center(35, 29), -PI * 0.5)
+	_spawn_facility_prop("lab_workstation", cell_center(32, 31), PI)
+	_spawn_mounted_sign(key_pos + Vector3(0.0, 1.62, -0.62),
+		"PERIMETER KEYCARD", Color(1.0, 0.86, 0.32), 0.0, 1.38, 0.44, true, 0.38)
+	# Flush on the exterior West concrete wall of the Guardhouse beside the powered shutter
+	_spawn_mounted_sign(Vector3(29.0 * CELL_SIZE - 0.02, 2.25, 31.5 * CELL_SIZE),
+		"EAST GUARDHOUSE\nPOWERED SHUTTER", Color(0.95, 0.72, 0.34), -PI * 0.5, 1.95, 0.70, false)
+
+	# 6. Sector 6: Entry Airlock — inner console & wall-mounted transition sign into S1 Outpost Blackspire
+	_spawn_facility_prop("facility_console", exit_pos + Vector3(0.0, 0.0, -0.45), 0.0)
+	_spawn_facility_prop("wall_monitor_bank", exit_pos + Vector3(-3.0, 0.0, -0.2), PI * 0.15)
+	_spawn_facility_prop("comm_terminal", exit_pos + Vector3(3.0, 0.0, -0.2), -PI * 0.15)
+	_spawn_mounted_sign(Vector3(19.5 * CELL_SIZE, 2.55, 13.0 * CELL_SIZE + 0.02),
+		"INNER AIRLOCK — OUTPOST BLACKSPIRE\n[E] ENTER FACILITY", Color(0.32, 1.0, 0.58), 0.0, 2.55, 0.76, false)
+	var airlock_light := OmniLight3D.new()
+	airlock_light.position = exit_pos + Vector3(0.0, 2.5, 0.3)
+	airlock_light.light_color = Color(0.28, 1.0, 0.56)
+	airlock_light.light_energy = 5.0
+	airlock_light.omni_range = 14.0
+	airlock_light.shadow_enabled = false
+	add_child(airlock_light)
+
+	# 7. Stormy Dusk Outdoor Floodlights (Volumetric beams slicing through heavy fog!)
+	var sodium := Color(1.0, 0.78, 0.48)
+	var halogen := Color(0.86, 0.92, 1.0)
+	# Always-on emergency battery floodlights (Roadblock + Main Gate + Generator Yard hint)
+	_spawn_floodlight_tower(cell_center(15, 36), cell_center(19, 40), sodium, 10.5, 32.0, 44.0, true)
+	_spawn_floodlight_tower(cell_center(23, 35), cell_center(19, 31), halogen, 11.0, 34.0, 42.0, true)
+	_spawn_floodlight_tower(cell_center(12, 24) + Vector3(0.0, 1.2, 0.0), cell_center(19, 27), halogen, 13.0, 38.0, 45.0, true)
+	_spawn_floodlight_tower(cell_center(10, 26), cell_center(6, 26), sodium, 9.5, 26.0, 44.0, true)
+
+	# Auxiliary-powered floodlights (dark until player throws the Breaker Switch -> compound lights up!)
+	_spawn_floodlight_tower(cell_center(27, 25), cell_center(21, 25), halogen, 14.0, 38.0, 46.0, false)
+	_spawn_floodlight_tower(cell_center(28, 33), cell_center(29, 29), sodium, 12.5, 34.0, 44.0, false)
+
+	# Interior room lighting (Guardhouse dimly lit through windows so Keycard is visible; brightens on power)
+	_spawn_facility_light(Vector3(33.5 * CELL_SIZE, 4.1, 26.5 * CELL_SIZE), Color(0.95, 0.76, 0.46), 2.4, 15.0)
+	var guard_boost := OmniLight3D.new()
+	guard_boost.position = Vector3(33.5 * CELL_SIZE, 3.8, 29.5 * CELL_SIZE)
+	guard_boost.light_color = halogen
+	guard_boost.light_energy = 3.2
+	guard_boost.omni_range = 16.0
+	guard_boost.visible = false
+	add_child(guard_boost)
+	_power_floodlights.append(guard_boost)
+
+	# Entry Airlock interior fluorescents
+	_spawn_facility_light(Vector3(17.5 * CELL_SIZE, 4.6, 16.5 * CELL_SIZE), Color(0.86, 0.92, 0.90), 2.8, 16.0)
+	_spawn_facility_light(Vector3(21.5 * CELL_SIZE, 4.6, 16.5 * CELL_SIZE), Color(0.86, 0.92, 0.90), 2.8, 16.0)
+
+
 func _dress_facility_level_0() -> void:
 	# 1. Surface Courtyard crates, checkpoint kiosk & facility entrance sign
 	for cp in [
@@ -1817,8 +2225,8 @@ func _dress_facility_level_0() -> void:
 		_spawn_facility_prop("supply_crate", cp[0], float(cp[1]))
 	_spawn_facility_prop("comm_terminal", cell_center(6, 33) + Vector3(0.0, 0.0, 0.45), 0.0)
 	_spawn_facility_prop("comm_terminal", cell_center(11, 33) + Vector3(0.0, 0.0, 0.45), 0.0)
-	_spawn_world_label(cell_center(8, 32) + Vector3(1.3, 3.1, 1.25),
-		"OUTPOST BLACKSPIRE\nSECTOR A — SECURITY CHECKPOINT", Color(0.92, 0.96, 1.0), 0.0, 0.006)
+	_spawn_mounted_sign(Vector3(9.0 * CELL_SIZE, 4.45, 33.0 * CELL_SIZE + 0.02),
+		"OUTPOST BLACKSPIRE\nSECTOR A — SECURITY CHECKPOINT", Color(0.92, 0.96, 1.0), 0.0, 2.75, 0.82, false)
 
 	# 2. Sector 1: Security Checkpoint — consoles, monitor banks & "SECURITY // IN CASE OF EMERGENCY" Revolver Box
 	_spawn_facility_prop("facility_console", cell_center(5, 28), 0.4)
@@ -1828,8 +2236,8 @@ func _dress_facility_level_0() -> void:
 	_spawn_facility_prop("comm_terminal", cell_center(5, 22), 0.2)
 	_spawn_facility_prop("comm_terminal", cell_center(12, 22), -0.2)
 	_spawn_model("emergency_case", emergency_case_pos + Vector3(0, 0, -0.18), 0.0)
-	_spawn_world_label(emergency_case_pos + Vector3(0, 1.82, 0.08),
-		"SECURITY\nIN CASE OF EMERGENCY", Color(1.0, 0.34, 0.26), 0.0, 0.0045)
+	_spawn_mounted_sign(emergency_case_pos + Vector3(0, 1.62, -0.22),
+		"SECURITY\nIN CASE OF EMERGENCY", Color(1.0, 0.34, 0.26), 0.0, 1.32, 0.52, true, 0.38)
 
 	# 3. Sector 2: Research Wing — central Holo-Table, Cryo Containment Pods, Lab Workstations & Server Racks
 	for rx in [4, 5, 12, 13]:
@@ -1853,8 +2261,8 @@ func _dress_facility_level_0() -> void:
 	_spawn_facility_prop("lab_workstation", cell_center(28, 16), -PI * 0.5)
 	_spawn_facility_prop("facility_console", key_pos + Vector3(0, 0, -0.55), 0.0)
 	_spawn_facility_prop("comm_terminal", cell_center(28, 13), -PI * 0.5)
-	_spawn_world_label(key_pos + Vector3(0, 1.75, -0.25),
-		"SECURITY KEYCARD", Color(1.0, 0.86, 0.32), 0.0, 0.0045)
+	_spawn_mounted_sign(key_pos + Vector3(0, 1.62, -0.62),
+		"SECURITY KEYCARD", Color(1.0, 0.86, 0.32), 0.0, 1.32, 0.44, true, 0.38)
 
 	# 5. Sector 4: Power Substation — Power Generators, Server Banks & Crates near the rock breach
 	_spawn_facility_prop("server_rack", cell_center(20, 23), PI * 0.5)
@@ -1868,8 +2276,8 @@ func _dress_facility_level_0() -> void:
 	_spawn_facility_prop("facility_console", exit_pos + Vector3(0, 0, 0.35), PI)
 	_spawn_facility_prop("wall_monitor_bank", exit_pos + Vector3(-3.2, 0.0, 0.2), PI * 0.85)
 	_spawn_facility_prop("comm_terminal", exit_pos + Vector3(3.0, 0.0, 0.2), -PI * 0.85)
-	_spawn_world_label(exit_pos + Vector3(0, 2.05, 0.0),
-		"EXCAVATION LIFT — SUB-LEVEL 1\nPRESS [E] TO DESCEND", Color(0.32, 1.0, 0.58), PI, 0.0055)
+	_spawn_mounted_sign(exit_pos + Vector3(0, 1.72, 0.42),
+		"EXCAVATION LIFT — SUB-LEVEL 1\n[E] DESCEND", Color(0.32, 1.0, 0.58), PI, 2.15, 0.68, true, 0.44)
 	var lift_light := OmniLight3D.new()
 	lift_light.position = exit_pos + Vector3(0, 2.4, -0.3)
 	lift_light.light_color = Color(0.28, 1.0, 0.56)
@@ -1878,42 +2286,69 @@ func _dress_facility_level_0() -> void:
 	lift_light.shadow_enabled = false
 	add_child(lift_light)
 
-	# 7. Progressive Facility Lighting (Bright Cool-White -> Flickering Lab -> Emergency Red -> Floodlit Dig Site)
-	var cool := Color(0.90, 0.95, 1.0)
-	var warn_amber := Color(1.0, 0.62, 0.22)
-	var emerg_red := Color(1.0, 0.22, 0.14)
-	var flood := Color(0.92, 0.94, 0.98)
+	# 7. Progressive Facility Lighting (Aged Industrial Fluorescent -> Warning Amber -> Emergency Red -> Floodlit Dig Site)
+	var cool := Color(0.88, 0.92, 0.89)
+	var warn_amber := Color(0.96, 0.58, 0.22)
+	var emerg_red := Color(0.95, 0.22, 0.14)
+	var flood := Color(0.90, 0.91, 0.92)
 
-	# Sector 1: Bright, orderly fluorescent hall
-	_spawn_facility_light(Vector3(6.5 * CELL_SIZE, 4.2, 27.0 * CELL_SIZE), cool, 4.6, 18.0)
-	_spawn_facility_light(Vector3(11.5 * CELL_SIZE, 4.2, 27.0 * CELL_SIZE), cool, 4.6, 18.0)
-	_spawn_facility_light(Vector3(9.0 * CELL_SIZE, 4.2, 25.0 * CELL_SIZE), cool, 5.0, 18.0)
-	_spawn_facility_light(Vector3(6.5 * CELL_SIZE, 4.2, 22.5 * CELL_SIZE), cool, 4.4, 18.0)
-	_spawn_facility_light(Vector3(11.5 * CELL_SIZE, 4.2, 22.5 * CELL_SIZE), cool, 4.4, 18.0)
+	# Sector 1: Industrial fluorescent hall (grounded, non-blown-out)
+	_spawn_facility_light(Vector3(6.5 * CELL_SIZE, 4.2, 27.0 * CELL_SIZE), cool, 2.7, 17.0)
+	_spawn_facility_light(Vector3(11.5 * CELL_SIZE, 4.2, 27.0 * CELL_SIZE), cool, 2.7, 17.0)
+	_spawn_facility_light(Vector3(9.0 * CELL_SIZE, 4.2, 25.0 * CELL_SIZE), cool, 3.0, 17.0)
+	_spawn_facility_light(Vector3(6.5 * CELL_SIZE, 4.2, 22.5 * CELL_SIZE), cool, 2.6, 17.0)
+	_spawn_facility_light(Vector3(11.5 * CELL_SIZE, 4.2, 22.5 * CELL_SIZE), cool, 2.6, 17.0)
 
-	# Sector 2: Research Wing (well-lit West side, amber warning near breach)
-	_spawn_facility_light(Vector3(6.0 * CELL_SIZE, 4.6, 14.5 * CELL_SIZE), cool, 4.2, 18.0)
-	_spawn_facility_light(Vector3(11.5 * CELL_SIZE, 4.6, 14.0 * CELL_SIZE), warn_amber, 3.6, 16.0)
-	_spawn_facility_light(Vector3(1.5 * CELL_SIZE, 3.8, 13.5 * CELL_SIZE), Color(0.45, 0.85, 1.0), 2.8, 10.0, PI * 0.5, false)
+	# Sector 2: Research Wing (West side industrial white, amber warning near breach)
+	_spawn_facility_light(Vector3(6.0 * CELL_SIZE, 4.6, 14.5 * CELL_SIZE), cool, 2.6, 17.0)
+	_spawn_facility_light(Vector3(11.5 * CELL_SIZE, 4.6, 14.0 * CELL_SIZE), warn_amber, 2.6, 16.0)
+	_spawn_facility_light(Vector3(1.5 * CELL_SIZE, 3.8, 13.5 * CELL_SIZE), Color(0.45, 0.82, 0.95), 2.1, 10.0, PI * 0.5, false)
 
-	# Sector 3: Armory Corridor (crisp tactical illumination)
-	_spawn_facility_light(Vector3(21.5 * CELL_SIZE, 4.8, 14.0 * CELL_SIZE), cool, 4.6, 19.0)
-	_spawn_facility_light(Vector3(26.5 * CELL_SIZE, 4.8, 14.0 * CELL_SIZE), cool, 4.6, 19.0)
+	# Sector 3: Armory Corridor
+	_spawn_facility_light(Vector3(21.5 * CELL_SIZE, 4.8, 14.0 * CELL_SIZE), cool, 2.8, 18.0)
+	_spawn_facility_light(Vector3(26.5 * CELL_SIZE, 4.8, 14.0 * CELL_SIZE), cool, 2.8, 18.0)
 
 	# Sector 4: Power Substation (power failing — amber + emergency red breach glow)
-	_spawn_facility_light(Vector3(22.0 * CELL_SIZE, 5.2, 24.5 * CELL_SIZE), warn_amber, 3.8, 17.0)
-	_spawn_facility_light(Vector3(27.5 * CELL_SIZE, 5.2, 27.5 * CELL_SIZE), emerg_red, 4.8, 18.0)
+	_spawn_facility_light(Vector3(22.0 * CELL_SIZE, 5.2, 24.5 * CELL_SIZE), warn_amber, 2.7, 17.0)
+	_spawn_facility_light(Vector3(27.5 * CELL_SIZE, 5.2, 27.5 * CELL_SIZE), emerg_red, 3.4, 18.0)
 
-	# Sector 5 & 6: Airlock & Excavation Lift Bay (industrial floodlights + faint red depth glow)
-	_spawn_facility_light(Vector3(24.5 * CELL_SIZE, 4.4, 32.5 * CELL_SIZE), warn_amber, 3.6, 14.0)
-	_spawn_facility_light(Vector3(21.5 * CELL_SIZE, 7.0, 37.5 * CELL_SIZE), flood, 5.2, 22.0)
-	_spawn_facility_light(Vector3(27.5 * CELL_SIZE, 7.0, 37.5 * CELL_SIZE), flood, 5.2, 22.0)
+	# Sector 5 & 6: Airlock & Excavation Lift Bay (industrial floodlights)
+	_spawn_facility_light(Vector3(24.5 * CELL_SIZE, 4.4, 32.5 * CELL_SIZE), warn_amber, 2.5, 14.0)
+	_spawn_facility_light(Vector3(21.5 * CELL_SIZE, 7.0, 37.5 * CELL_SIZE), flood, 3.4, 21.0)
+	_spawn_facility_light(Vector3(27.5 * CELL_SIZE, 7.0, 37.5 * CELL_SIZE), flood, 3.4, 21.0)
 
 
 func try_interact(pos: Vector3, has_key: bool = true) -> String:
+	# Check Auxiliary Power Breaker Switch (e.g., S0 Perimeter Approach)
+	if not power_restored and power_switch_pos != Vector3.ZERO and pos.distance_to(power_switch_pos) < 4.0:
+		power_restored = true
+		if _power_beacon_light and is_instance_valid(_power_beacon_light):
+			_power_beacon_light.light_color = Color(0.24, 1.0, 0.52)
+			_power_beacon_light.light_energy = 4.6
+		if _gate_beacon_light and is_instance_valid(_gate_beacon_light):
+			_gate_beacon_light.light_color = Color(1.0, 0.72, 0.22)
+			_gate_beacon_light.light_energy = 4.2
+		for fl in _power_floodlights:
+			if fl is Light3D and is_instance_valid(fl):
+				fl.visible = true
+		# Auto-open any powered security shutters now that auxiliary power is online
+		for d in custom_doors:
+			if bool(d.get("requires_power", false)) and not bool(d.is_open):
+				d.is_open = true
+				_open_door_cells[int(d.cidx)] = true
+				if d.col and is_instance_valid(d.col):
+					d.col.queue_free()
+					d.col = null
+				var dnode_p: Node3D = d.node
+				if dnode_p and is_instance_valid(dnode_p):
+					var tw_p := create_tween()
+					tw_p.tween_property(dnode_p, "position:y", dnode_p.position.y + float(d.door_h) - 0.15, 0.85).set_trans(Tween.TRANS_SINE)
+		return "AUXILIARY POWER RESTORED — FLOODLIGHTS & GUARDHOUSE SHUTTER ONLINE!"
 	# Check standard interactive doors first
 	for d in custom_doors:
 		if not bool(d.is_open) and pos.distance_to(d.pos) < 3.5:
+			if bool(d.get("requires_power", false)) and not power_restored:
+				return "SECURITY SHUTTER UNPOWERED — RESTORE GENERATOR BREAKER IN WEST YARD"
 			d.is_open = true
 			_open_door_cells[int(d.cidx)] = true
 			if d.col and is_instance_valid(d.col):
@@ -1937,7 +2372,11 @@ func try_interact(pos: Vector3, has_key: bool = true) -> String:
 			tw.tween_property(_secret_node, "position:y", _secret_node.position.y - 3.9, 1.2).set_trans(Tween.TRANS_SINE)
 		return "MAINTENANCE PANEL OPENED!" if is_facility_theme() else "SECRET ALCOVE UNCOVERED!"
 	if not gate_open and gate_pos != Vector3.ZERO and pos.distance_to(gate_pos) < 4.5:
+		if not power_restored:
+			return "MAIN GATE UNPOWERED — RESTORE GENERATOR BREAKER IN WEST YARD"
 		if not has_key:
+			if current_level == -4:
+				return "MAIN GATE SEALED — FIND PERIMETER KEYCARD IN EAST GUARDHOUSE"
 			if is_facility_theme():
 				return "AIRLOCK SEALED — FIND THE SECURITY KEYCARD IN THE ARMORY"
 			return "IRON GATE LOCKED — FIND THE IRON KEY IN THE BONE OSSUARY"
@@ -1948,6 +2387,8 @@ func try_interact(pos: Vector3, has_key: bool = true) -> String:
 		if _gate_node and is_instance_valid(_gate_node):
 			var tw := create_tween()
 			tw.tween_property(_gate_node, "position:y", _gate_node.position.y + 4.2, 1.3).set_trans(Tween.TRANS_SINE)
+		if current_level == -4:
+			return "PERIMETER BLAST GATE OPENED!"
 		return "EXCAVATION AIRLOCK OPENED!" if is_facility_theme() else "IRON PORTCULLIS RAISED!"
 	return ""
 
@@ -2012,9 +2453,11 @@ func _dress_hellscape_and_signposting() -> void:
 			_spawn_model("fallen_challenger", airlock_fallen, -0.7)
 			_dread_prop_count += 1
 			_stamp_env_decal(airlock_fallen, Vector3.UP, DecalLibrary.Kind.DRIED_BLOOD, 1.55, 0.0, 1.8, 0.82)
+		_apply_facility_aging_pass()
 		return
 
 	var hell_tier := current_level - 1 # 0..4 (L1..L5)
+	_apply_dungeon_aging_pass()
 
 	# 1. Massive Boss Arena Summoning Sigil (escalates size & emission L1 -> L5)
 	var boss_sigil_sz := 7.6 if hell_tier <= 1 else (9.0 if hell_tier <= 3 else 11.2)
@@ -2267,6 +2710,12 @@ func build_from_dict(data: Dictionary, editor_mode: bool = false) -> void:
 	gate_pos = _arr_to_vec3(data.get("gate_pos", [0.0, 0.0, 0.0]))
 	secret_pos = _arr_to_vec3(data.get("secret_pos", [0.0, 0.0, 0.0]))
 	emergency_case_pos = Vector3.ZERO
+	power_switch_pos = Vector3.ZERO
+	power_restored = true
+	_power_beacon_light = null
+	_gate_beacon_light = null
+	_power_floodlights.clear()
+	_powered_door_cells.clear()
 	exit_activated = false
 	gate_open = false
 	secret_open = false
@@ -2278,6 +2727,8 @@ func build_from_dict(data: Dictionary, editor_mode: bool = false) -> void:
 	_prop_count = 0
 	_env_decal_count = 0
 	_dread_prop_count = 0
+	_facility_aging_applied = false
+	_dungeon_aging_applied = false
 
 	if _materials.is_empty():
 		_init_materials_and_models()
@@ -2451,7 +2902,7 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 		var lpos := _arr_to_vec3(lt.get("pos", [0, 0, 0]))
 		var kind := String(lt.get("kind", "torch"))
 		if kind == "facility":
-			_spawn_facility_light(Vector3(lpos.x, lpos.y + 3.4, lpos.z), Color(0.90, 0.96, 1.0), 4.2, 16.0)
+			_spawn_facility_light(Vector3(lpos.x, lpos.y + 3.4, lpos.z), Color(0.88, 0.92, 0.89), 2.7, 16.0)
 		else:
 			_spawn_model("standing_brazier", lpos, 0.0, Vector3.ONE, _materials[MatId.FORGED_IRON], "Ember")
 			var fx := TorchFX.new()
@@ -2497,3 +2948,224 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 		elight.light_energy = 2.4
 		elight.omni_range = 7.5
 		add_child(elight)
+
+	if is_facility_theme():
+		_apply_facility_aging_pass()
+	else:
+		_apply_dungeon_aging_pass()
+
+
+func _apply_facility_aging_pass() -> void:
+	if _facility_aging_applied or not is_facility_theme():
+		return
+	_facility_aging_applied = true
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(abs(current_level * 9973 + custom_title.hash() + custom_props.size() * 31 + 1337))
+
+	var wall_candidates: Array = []
+	var floor_candidates: Array = []
+	var hazard_candidates: Array = []
+	var dirs: Array = [[1, 0, Vector3(-1, 0, 0)], [-1, 0, Vector3(1, 0, 0)], [0, 1, Vector3(0, 0, -1)], [0, -1, Vector3(0, 0, 1)]]
+
+	for gz in range(1, GRID_H - 1):
+		for gx in range(1, GRID_W - 1):
+			var c: Dictionary = cells[_idx(gx, gz)]
+			if c.type != CellType.FLOOR:
+				continue
+			var cc := cell_center(gx, gz)
+			var is_sky := bool(c.get("open_sky", false))
+			var adj_walls := 0
+			for d in dirs:
+				var nx: int = gx + int(d[0])
+				var nz: int = gz + int(d[1])
+				var nc: Dictionary = cells[_idx(nx, nz)]
+				if nc.type == CellType.SOLID:
+					adj_walls += 1
+					var wmat := int(c.wall_mat)
+					if wmat == MatId.CONCRETE_WALL or wmat == MatId.STEEL_PANEL:
+						var face_normal: Vector3 = d[2]
+						var wall_pos := Vector3(
+							cc.x - face_normal.x * (CELL_SIZE * 0.5),
+							float(c.floor_h),
+							cc.z - face_normal.z * (CELL_SIZE * 0.5)
+						)
+						wall_candidates.append({
+							"pos": wall_pos,
+							"normal": face_normal,
+							"wall_h": float(c.ceil_h) - float(c.floor_h),
+							"open_sky": is_sky,
+						})
+			floor_candidates.append({
+				"pos": cc,
+				"open_sky": is_sky,
+				"corner": adj_walls >= 2,
+			})
+			if int(c.floor_mat) == MatId.HAZARD_FLOOR or adj_walls >= 2:
+				hazard_candidates.append(cc)
+
+	# 1. Vertical rust & rainwater runoff streaks on concrete/steel walls (stronger on open-sky courtyards)
+	var wall_count := 0
+	var max_wall_streaks := 28
+	for idx in wall_candidates.size():
+		if wall_count >= max_wall_streaks:
+			break
+		var pick_idx: int = (idx * 7 + rng.randi_range(0, 5)) % wall_candidates.size()
+		var wc: Dictionary = wall_candidates[pick_idx]
+		var chance := 0.24 if bool(wc.open_sky) else 0.11
+		if rng.randf() > chance:
+			continue
+		var wh: float = clampf(float(wc.wall_h), 3.0, 7.0)
+		var h_frac := rng.randf_range(0.46, 0.70)
+		var wpos: Vector3 = wc.pos + Vector3(0.0, wh * h_frac, 0.0)
+		var sz := rng.randf_range(1.75, 2.65)
+		var alpha := rng.randf_range(0.50, 0.72) if bool(wc.open_sky) else rng.randf_range(0.38, 0.58)
+		_stamp_env_decal(wpos, wc.normal, DecalLibrary.Kind.RUST_STREAK, sz, 0.0, 0.0, alpha)
+		wall_count += 1
+
+	# 2. Floor concrete cracks & weathered damp/soot grime patches
+	var floor_count := 0
+	var max_floor_decals := 26
+	for idx in floor_candidates.size():
+		if floor_count >= max_floor_decals:
+			break
+		var pick_idx: int = (idx * 11 + rng.randi_range(0, 7)) % floor_candidates.size()
+		var fc: Dictionary = floor_candidates[pick_idx]
+		var chance := 0.16 if (bool(fc.open_sky) or bool(fc.corner)) else 0.07
+		if rng.randf() > chance:
+			continue
+		var fpos: Vector3 = fc.pos + Vector3(rng.randf_range(-0.45, 0.45), 0.0, rng.randf_range(-0.45, 0.45))
+		var rot := rng.randf_range(0.0, TAU)
+		if rng.randf() < 0.48:
+			_stamp_env_decal(fpos, Vector3.UP, DecalLibrary.Kind.CONCRETE_CRACK, rng.randf_range(1.65, 2.55), 0.0, rot, rng.randf_range(0.44, 0.66))
+		else:
+			_stamp_env_decal(fpos, Vector3.UP, DecalLibrary.Kind.GRIME_PATCH, rng.randf_range(2.2, 3.4), 0.0, rot, rng.randf_range(0.40, 0.62))
+		floor_count += 1
+
+	# 3. Oil & grease spills around industrial machinery, supply crates & hazard floors
+	var oil_count := 0
+	var max_oils := 14
+	for pr in custom_props:
+		if oil_count >= max_oils:
+			break
+		var pk := String(pr.get("kind", ""))
+		if pk == "power_generator" or pk == "supply_crate" or pk == "server_rack" or pk == "cryo_containment_pod" or pk == "lab_workstation":
+			if rng.randf() < 0.42:
+				var ppos := _arr_to_vec3(pr.get("pos", [0, 0, 0]))
+				var off := Vector3(rng.randf_range(-0.6, 0.6), 0.0, rng.randf_range(-0.6, 0.6))
+				_stamp_env_decal(ppos + off, Vector3.UP, DecalLibrary.Kind.OIL_SPILL, rng.randf_range(1.35, 2.15), 0.0, rng.randf_range(0.0, TAU), rng.randf_range(0.48, 0.72))
+				oil_count += 1
+	for hp in hazard_candidates:
+		if oil_count >= max_oils:
+			break
+		if rng.randf() < 0.08:
+			var off := Vector3(rng.randf_range(-0.4, 0.4), 0.0, rng.randf_range(-0.4, 0.4))
+			_stamp_env_decal(hp + off, Vector3.UP, DecalLibrary.Kind.OIL_SPILL, rng.randf_range(1.3, 2.0), 0.0, rng.randf_range(0.0, TAU), rng.randf_range(0.42, 0.64))
+			oil_count += 1
+
+
+func _apply_dungeon_aging_pass() -> void:
+	if _dungeon_aging_applied or is_facility_theme():
+		return
+	_dungeon_aging_applied = true
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(abs(current_level * 12377 + custom_title.hash() + custom_props.size() * 41 + 4219))
+
+	var wall_candidates: Array = []
+	var floor_candidates: Array = []
+	var dirs: Array = [[1, 0, Vector3(-1, 0, 0)], [-1, 0, Vector3(1, 0, 0)], [0, 1, Vector3(0, 0, -1)], [0, -1, Vector3(0, 0, 1)]]
+
+	for gz in range(1, GRID_H - 1):
+		for gx in range(1, GRID_W - 1):
+			var c: Dictionary = cells[_idx(gx, gz)]
+			if c.type != CellType.FLOOR:
+				continue
+			var cc := cell_center(gx, gz)
+			var adj_walls := 0
+			for d in dirs:
+				var nx: int = gx + int(d[0])
+				var nz: int = gz + int(d[1])
+				var nc: Dictionary = cells[_idx(nx, nz)]
+				if nc.type == CellType.SOLID:
+					adj_walls += 1
+					var wmat := int(c.wall_mat)
+					if wmat == MatId.STONE_BRICK or wmat == MatId.MOSS_STONE or wmat == MatId.DARK_SLATE or wmat == MatId.OBSIDIAN_RUNE:
+						var face_normal: Vector3 = d[2]
+						var wall_pos := Vector3(
+							cc.x - face_normal.x * (CELL_SIZE * 0.5),
+							float(c.floor_h),
+							cc.z - face_normal.z * (CELL_SIZE * 0.5)
+						)
+						wall_candidates.append({
+							"pos": wall_pos,
+							"normal": face_normal,
+							"wall_h": float(c.ceil_h) - float(c.floor_h),
+						})
+			floor_candidates.append({
+				"pos": cc,
+				"corner": adj_walls >= 2,
+			})
+
+	# 1. Heavy damp mineral seepage streaks, soot stains & fractured masonry cracks on crypt walls
+	var wall_count := 0
+	var max_wall_decals := 72
+	for idx in wall_candidates.size():
+		if wall_count >= max_wall_decals:
+			break
+		var pick_idx: int = (idx * 7 + rng.randi_range(0, 5)) % wall_candidates.size()
+		var wc: Dictionary = wall_candidates[pick_idx]
+		if rng.randf() > 0.30:
+			continue
+		var wh: float = clampf(float(wc.wall_h), 3.2, 7.5)
+		var roll := rng.randf()
+		if roll < 0.46:
+			var wpos: Vector3 = wc.pos + Vector3(0.0, wh * rng.randf_range(0.36, 0.74), 0.0)
+			_stamp_env_decal(wpos, wc.normal, DecalLibrary.Kind.RUST_STREAK, rng.randf_range(2.2, 3.5), 0.0, 0.0, rng.randf_range(0.62, 0.88))
+		elif roll < 0.74:
+			var wpos: Vector3 = wc.pos + Vector3(0.0, wh * rng.randf_range(0.24, 0.64), 0.0)
+			_stamp_env_decal(wpos, wc.normal, DecalLibrary.Kind.CONCRETE_CRACK, rng.randf_range(1.85, 2.95), 0.0, rng.randf_range(-0.4, 0.4), rng.randf_range(0.62, 0.86))
+		elif roll < 0.90:
+			var wpos: Vector3 = wc.pos + Vector3(0.0, wh * rng.randf_range(0.50, 0.84), 0.0)
+			_stamp_env_decal(wpos, wc.normal, DecalLibrary.Kind.SCORCH, rng.randf_range(2.0, 3.2), 0.0, rng.randf_range(0.0, TAU), rng.randf_range(0.54, 0.78))
+		else:
+			var wpos: Vector3 = wc.pos + Vector3(0.0, wh * rng.randf_range(0.14, 0.36), 0.0)
+			_stamp_env_decal(wpos, wc.normal, DecalLibrary.Kind.GRIME_PATCH, rng.randf_range(2.2, 3.4), 0.0, rng.randf_range(0.0, TAU), rng.randf_range(0.58, 0.84))
+		wall_count += 1
+
+	# 2. Heavy fractured flagstones, caked mud/ash grime patches & ancient dried bloodstains on crypt floors
+	var floor_count := 0
+	var max_floor_decals := 78
+	for idx in floor_candidates.size():
+		if floor_count >= max_floor_decals:
+			break
+		var pick_idx: int = (idx * 11 + rng.randi_range(0, 7)) % floor_candidates.size()
+		var fc: Dictionary = floor_candidates[pick_idx]
+		var chance := 0.38 if bool(fc.corner) else 0.22
+		if rng.randf() > chance:
+			continue
+		var fpos: Vector3 = fc.pos + Vector3(rng.randf_range(-0.6, 0.6), 0.0, rng.randf_range(-0.6, 0.6))
+		var rot := rng.randf_range(0.0, TAU)
+		var roll := rng.randf()
+		if roll < 0.38:
+			_stamp_env_decal(fpos, Vector3.UP, DecalLibrary.Kind.CONCRETE_CRACK, rng.randf_range(2.0, 3.2), 0.0, rot, rng.randf_range(0.62, 0.86))
+		elif roll < 0.82:
+			_stamp_env_decal(fpos, Vector3.UP, DecalLibrary.Kind.GRIME_PATCH, rng.randf_range(2.6, 4.2), 0.0, rot, rng.randf_range(0.60, 0.86))
+		else:
+			_stamp_env_decal(fpos, Vector3.UP, DecalLibrary.Kind.DRIED_BLOOD, rng.randf_range(1.6, 2.7), 0.0, rot, rng.randf_range(0.55, 0.80))
+		floor_count += 1
+
+	# 3. Heavy soot, filth & dried blood around crypt props (sarcophagi, altars, cages, bone clusters)
+	var prop_decals := 0
+	var max_prop_decals := 32
+	for pr in custom_props:
+		if prop_decals >= max_prop_decals:
+			break
+		var pk := String(pr.get("kind", ""))
+		if pk == "stone_sarcophagus" or pk == "ritual_altar" or pk == "bone_cluster" or pk == "hanging_cage" or pk == "fallen_challenger":
+			if rng.randf() < 0.78:
+				var ppos := _arr_to_vec3(pr.get("pos", [0, 0, 0]))
+				var off := Vector3(rng.randf_range(-0.75, 0.75), 0.0, rng.randf_range(-0.75, 0.75))
+				var kind := DecalLibrary.Kind.DRIED_BLOOD if rng.randf() < 0.55 else DecalLibrary.Kind.GRIME_PATCH
+				_stamp_env_decal(ppos + off, Vector3.UP, kind, rng.randf_range(1.8, 2.9), 0.0, rng.randf_range(0.0, TAU), rng.randf_range(0.62, 0.86))
+				prop_decals += 1

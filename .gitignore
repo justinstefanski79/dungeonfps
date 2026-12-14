@@ -12,3 +12,14 @@ __pycache__/
 *.swp
 *~
 .DS_Store
+
+# Raw high-poly source archives in godot/models/ (already converted to godot/assets/models/enemies/*.glb;
+# runtime textures in godot/models/*/textures/ and skeleton-animated/source/ remain tracked)
+godot/models/**/source/*.zip
+godot/models/abbadon-the-destroyer/source/
+godot/models/black-demon/source/
+godot/models/ember-hellhound-dark-fantasy-demon-hound/source/
+godot/models/fat-imp/source/
+godot/models/fat-imp/fat-imp/
+godot/models/krovath-the-bloodhorn-tyrant/source/
+godot/models/vazkyrn_nemesis/vazkryn_nemesis__*

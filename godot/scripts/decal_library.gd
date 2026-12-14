@@ -12,6 +12,10 @@ enum Kind {
 	SIGIL_BOSS,
 	TRAP_WARNING,
 	SECRET_HINT,
+	RUST_STREAK,
+	OIL_SPILL,
+	CONCRETE_CRACK,
+	GRIME_PATCH,
 }
 
 static var _cache: Dictionary = {}
@@ -232,6 +236,95 @@ static func _build_secret_hint_set() -> Dictionary:
 	}
 
 
+static func _build_rust_streak_set() -> Dictionary:
+	var sz := 128
+	var alb := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var orm := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	for y in sz:
+		for x in sz:
+			var u := float(x) / float(sz)
+			var v := float(y) / float(sz)
+			# Multiple irregular vertical runoff streaks dripping top (v=0) -> bottom (v=1)
+			var cx := (u - 0.5) * 2.0
+			var rib1 := exp(-pow((u - 0.34 + 0.03 * sin(v * 11.0)) * 7.5, 2.0))
+			var rib2 := exp(-pow((u - 0.52 + 0.025 * cos(v * 8.5 + 1.2)) * 6.0, 2.0))
+			var rib3 := exp(-pow((u - 0.68 + 0.03 * sin(v * 13.0 + 2.4)) * 8.5, 2.0))
+			var streaks := maxf(rib1 * 0.85, maxf(rib2, rib3 * 0.72))
+			var v_fade := smoothstep(0.0, 0.14, v) * (1.0 - smoothstep(0.55, 0.98, v))
+			var top_pool := exp(-pow(cx * 1.6, 2.0)) * (1.0 - smoothstep(0.02, 0.26, v)) * 0.65
+			var n := 0.72 + 0.28 * sin(u * 37.0 + v * 19.0) * cos(u * 23.0 - v * 29.0)
+			var a := clampf((streaks * v_fade + top_pool) * n * 0.82, 0.0, 0.88)
+			var col := Color(0.28, 0.15, 0.08).lerp(Color(0.16, 0.11, 0.07), clampf(v * 0.8 + (1.0 - n) * 0.4, 0.0, 1.0))
+			alb.set_pixel(x, y, Color(col.r, col.g, col.b, a))
+			orm.set_pixel(x, y, Color(1.0, 0.92, 0.0, a))
+	return {
+		"albedo": ImageTexture.create_from_image(alb),
+		"orm": ImageTexture.create_from_image(orm),
+		"emission": null,
+	}
+
+
+static func _build_concrete_crack_set() -> Dictionary:
+	var sz := 128
+	var alb := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var orm := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var half := float(sz) * 0.5
+	var segs: Array = [
+		[Vector2(-0.76, -0.22), Vector2(-0.24, -0.05)],
+		[Vector2(-0.24, -0.05), Vector2(0.18, 0.06)],
+		[Vector2(0.18, 0.06), Vector2(0.74, 0.28)],
+		[Vector2(-0.24, -0.05), Vector2(-0.08, -0.62)],
+		[Vector2(0.18, 0.06), Vector2(0.42, -0.48)],
+		[Vector2(-0.05, 0.0), Vector2(-0.36, 0.58)],
+		[Vector2(0.18, 0.06), Vector2(0.08, 0.64)],
+	]
+	for y in sz:
+		for x in sz:
+			var p := Vector2((float(x) - half) / half, (float(y) - half) / half)
+			var r := p.length()
+			var jitter := Vector2(sin(p.y * 19.0 + p.x * 11.0), cos(p.x * 17.0 - p.y * 13.0)) * 0.032
+			var pj := p + jitter
+			var d_min := 10.0
+			for s in segs:
+				d_min = minf(d_min, _point_seg_dist(pj, s[0], s[1]))
+			var crack := clampf(1.0 - d_min / 0.042, 0.0, 1.0)
+			var spall := clampf(1.0 - d_min / 0.13, 0.0, 1.0) * 0.42 * (1.0 - smoothstep(0.65, 0.98, r))
+			var a := clampf(maxf(crack * 0.90, spall), 0.0, 0.92)
+			var c := Color(0.16, 0.15, 0.13).lerp(Color(0.06, 0.055, 0.05), crack)
+			alb.set_pixel(x, y, Color(c.r, c.g, c.b, a))
+			orm.set_pixel(x, y, Color(1.0, 0.95, 0.0, a))
+	return {
+		"albedo": ImageTexture.create_from_image(alb),
+		"orm": ImageTexture.create_from_image(orm),
+		"emission": null,
+	}
+
+
+static func _build_grime_patch_set() -> Dictionary:
+	var sz := 128
+	var alb := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var orm := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var half := float(sz) * 0.5
+	for y in sz:
+		for x in sz:
+			var dx := (float(x) - half) / half
+			var dy := (float(y) - half) / half
+			var r := sqrt(dx * dx + dy * dy)
+			var ang := atan2(dy, dx)
+			var edge := 0.72 + 0.16 * sin(ang * 3.0 + 0.8) + 0.10 * cos(ang * 6.0 - 1.4)
+			var mask := clampf((edge - r) * 2.4, 0.0, 1.0)
+			var n := 0.65 + 0.35 * sin(dx * 11.0 + dy * 7.0) * cos(dx * 8.0 - dy * 13.0)
+			var a := clampf(mask * mask * n * 0.62, 0.0, 0.68)
+			var c := Color(0.14, 0.13, 0.11).lerp(Color(0.20, 0.16, 0.12), n * 0.5)
+			alb.set_pixel(x, y, Color(c.r, c.g, c.b, a))
+			orm.set_pixel(x, y, Color(1.0, lerpf(0.88, 0.74, mask), 0.0, a))
+	return {
+		"albedo": ImageTexture.create_from_image(alb),
+		"orm": ImageTexture.create_from_image(orm),
+		"emission": null,
+	}
+
+
 static func _build_set(kind: int) -> Dictionary:
 	match kind:
 		Kind.FRESH_BLOOD:
@@ -259,4 +352,13 @@ static func _build_set(kind: int) -> Dictionary:
 			return _build_trap_warning_set()
 		Kind.SECRET_HINT:
 			return _build_secret_hint_set()
+		Kind.RUST_STREAK:
+			return _build_rust_streak_set()
+		Kind.OIL_SPILL:
+			# Dark motor oil / hydraulic fluid stain: glossy dark core, dusty matte rim
+			return _build_splat_set(Color(0.055, 0.052, 0.048, 0.86), 97, 0.18, 0.68)
+		Kind.CONCRETE_CRACK:
+			return _build_concrete_crack_set()
+		Kind.GRIME_PATCH:
+			return _build_grime_patch_set()
 	return _build_splat_set(Color(0.36, 0.015, 0.02, 0.94), 17, 0.10, 0.24)

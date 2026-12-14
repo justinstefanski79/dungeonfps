@@ -136,17 +136,22 @@ func _update_editor_environment() -> void:
 	var is_fac := String(map_data.get("theme", "dungeon")) == "facility"
 	if is_fac:
 		var sky_mat := ProceduralSkyMaterial.new()
-		sky_mat.sky_top_color = Color(0.28, 0.36, 0.48)
-		sky_mat.sky_horizon_color = Color(0.62, 0.67, 0.72)
+		sky_mat.sky_top_color = Color(0.24, 0.30, 0.38)
+		sky_mat.sky_horizon_color = Color(0.48, 0.52, 0.56)
 		var sky := Sky.new()
 		sky.sky_material = sky_mat
 		env.background_mode = Environment.BG_SKY
 		env.sky = sky
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color(0.82, 0.86, 0.92)
-		env.ambient_light_energy = 1.05
-		_sun_light.light_color = Color(0.98, 0.96, 0.92)
-		_sun_light.light_energy = 1.25
+		env.ambient_light_color = Color(0.58, 0.61, 0.65)
+		env.ambient_light_energy = 0.58
+		_sun_light.light_color = Color(0.95, 0.92, 0.87)
+		_sun_light.light_energy = 0.95
+		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+		env.tonemap_exposure = 0.94
+		env.adjustment_enabled = true
+		env.adjustment_contrast = 0.95
+		env.adjustment_saturation = 0.90
 	else:
 		env.background_mode = Environment.BG_COLOR
 		env.background_color = Color(0.04, 0.035, 0.055)
@@ -155,8 +160,8 @@ func _update_editor_environment() -> void:
 		env.ambient_light_energy = 0.85
 		_sun_light.light_color = Color(0.85, 0.80, 0.74)
 		_sun_light.light_energy = 0.55
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.12
+		env.tonemap_mode = Environment.TONE_MAPPER_ACES
+		env.tonemap_exposure = 1.12
 	_world_env.environment = env
 
 

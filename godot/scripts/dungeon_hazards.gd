@@ -39,7 +39,7 @@ class BreakableUrn extends StaticBody3D:
 			add_child(vis)
 		global_position = pos
 
-	func take_damage(_amount: float, _knock: Vector3 = Vector3.ZERO, _hit_pos: Vector3 = Vector3.ZERO) -> bool:
+	func take_damage(_amount: float, _knock: Vector3 = Vector3.ZERO, _hit_pos: Vector3 = Vector3.ZERO, _force_death: int = -1) -> bool:
 		if broken:
 			return false
 		broken = true

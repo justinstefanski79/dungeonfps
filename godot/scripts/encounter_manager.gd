@@ -20,6 +20,8 @@ var iron_key_pickup: PickupItem = null
 var total_enemies: int = 0
 var kills: int = 0
 var _triggered_sectors: Dictionary = {}
+var _boss_banner_shown: bool = false
+var _los_wake_timer: float = 0.0
 
 
 func populate_dungeon() -> void:
@@ -33,8 +35,11 @@ func populate_dungeon() -> void:
 	# Spawn level boss (or Level 5 Final Boss Malakor)
 	if not dungeon.boss_info.is_empty():
 		var bi: Dictionary = dungeon.boss_info
+		var boss_sid := dungeon.get_sector_id_at(bi.pos)
+		if boss_sid <= 0:
+			boss_sid = 6
 		boss_enemy = _spawn_enemy(
-			int(bi.arch), bi.pos, 6, true, String(bi.name), float(bi.get("hp_mult", 1.0)), String(bi.get("role", ""))
+			int(bi.arch), bi.pos, boss_sid, true, String(bi.name), float(bi.get("hp_mult", 1.0)), String(bi.get("role", ""))
 		)
 		boss_enemy.boss_hp_changed.connect(_on_boss_hp_changed)
 		if int(bi.arch) == EnemyBase.Archetype.STONE_BRUTE:
@@ -98,7 +103,17 @@ func trigger_sector(sid: int) -> void:
 	for e in enemies:
 		if is_instance_valid(e) and e.state != EnemyBase.State.DEAD and e.sector_id == sid:
 			e.wake_up()
-	if sid == 6 and boss_enemy and is_instance_valid(boss_enemy) and boss_enemy.state != EnemyBase.State.DEAD:
+	if boss_enemy and is_instance_valid(boss_enemy) and boss_enemy.state != EnemyBase.State.DEAD and (sid == 6 or sid == boss_enemy.sector_id):
+		_wake_boss_with_banner()
+
+
+func _wake_boss_with_banner() -> void:
+	if boss_enemy == null or not is_instance_valid(boss_enemy) or boss_enemy.state == EnemyBase.State.DEAD:
+		return
+	if boss_enemy.state == EnemyBase.State.DORMANT:
+		boss_enemy.wake_up()
+	if not _boss_banner_shown:
+		_boss_banner_shown = true
 		emit_signal("banner_requested", boss_enemy.display_name.to_upper() + " AWAKENS!", 3.4)
 
 
@@ -130,9 +145,22 @@ func _on_pickup_collected(_item: PickupItem, msg: String) -> void:
 	emit_signal("banner_requested", msg, 2.2)
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if player == null or dungeon == null or player.is_dead:
 		return
 	var sid := dungeon.get_sector_id_at(player.global_position)
 	if not _triggered_sectors.has(sid):
 		trigger_sector(sid)
+
+	# Line-of-sight / proximity wake-up so bosses and guards never stand frozen when spotted
+	_los_wake_timer -= delta
+	if _los_wake_timer <= 0.0:
+		_los_wake_timer = 0.16
+		var ppos := player.global_position
+		if boss_enemy and is_instance_valid(boss_enemy) and boss_enemy.state == EnemyBase.State.DORMANT:
+			if boss_enemy.global_position.distance_to(ppos) < 14.5 and boss_enemy._has_line_of_sight():
+				_wake_boss_with_banner()
+		for e in enemies:
+			if is_instance_valid(e) and e.state == EnemyBase.State.DORMANT:
+				if e.global_position.distance_to(ppos) < 16.5 and e._has_line_of_sight():
+					e.wake_up()
