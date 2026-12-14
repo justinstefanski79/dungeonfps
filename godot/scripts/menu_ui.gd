@@ -5,21 +5,28 @@ signal game_started()
 signal resume_requested()
 signal restart_requested()
 signal level_selected(level_num: int)
+signal custom_level_selected(filename: String)
+signal editor_requested()
 signal settings_changed()
 
+const MIN_LEVEL := -3
 const MAX_LEVELS := 5
-# Persistent run & settings state across scene reloads (5-Level Campaign)
-static var floor_depth: int = 1
+# Persistent run & settings state across scene reloads (4-Level Surface Outpost S1-S4 + 5-Level Crypts L1-L5)
+static var floor_depth: int = -3
 static var has_started_once: bool = false
 static var difficulty: int = 1 # 0=Acolyte, 1=Slayer, 2=Nightmare
 static var mouse_sens: float = 0.0022
 static var fov_deg: float = 74.0
 static var master_vol: float = 0.85
-static var unlocked_weapons: Dictionary = {0: true, 1: true}
+static var unlocked_weapons: Dictionary = {0: true}
+static var custom_level_data: Dictionary = {}
+static var custom_level_name: String = ""
+static var return_to_editor: bool = false
+static var launch_editor_on_load: bool = false
 
 
 static func reset_campaign_weapons() -> void:
-	unlocked_weapons = {0: true, 1: true}
+	unlocked_weapons = {0: true}
 
 const DIFF_NAMES := ["Acolyte", "Slayer", "Nightmare"]
 const DIFF_MULT := [0.85, 1.0, 1.20]
@@ -41,11 +48,12 @@ static func get_proj_speed_scale() -> float:
 
 
 static func sync_weapons_for_level(lvl: int) -> void:
-	# Ensure Level Select grants baseline weapons expected up through (lvl - 1)
-	unlocked_weapons[0] = true
-	unlocked_weapons[1] = true
-	if lvl >= 2:
-		unlocked_weapons[2] = true # Shotgun (from L1)
+	# Ensure Level Select grants baseline weapons expected for jumping directly into lvl
+	unlocked_weapons = {0: true}
+	if lvl >= -2:
+		unlocked_weapons[1] = true # Revolver (from Surface Outpost S1)
+	if lvl == -1 or lvl == 0 or lvl >= 2:
+		unlocked_weapons[2] = true # Shotgun (from S2 / L1)
 	if lvl >= 3:
 		unlocked_weapons[3] = true # Crossbow (from L2)
 	if lvl >= 4:
@@ -60,12 +68,15 @@ var _title_lbl: Label
 var _sub_lbl: Label
 var _btn_play: Button
 var _btn_restart: Button
+var _btn_editor: Button
 var _btn_quit: Button
 var _sens_slider: HSlider
 var _fov_slider: HSlider
 var _vol_slider: HSlider
 var _diff_btn: OptionButton
 var _lvl_btn: OptionButton
+var _custom_row: HBoxContainer
+var _custom_btn: OptionButton
 var _is_title_mode: bool = true
 
 
@@ -85,9 +96,12 @@ func _build_ui() -> void:
 	_bg.color = Color(0.03, 0.02, 0.04, 0.80)
 	add_child(_bg)
 
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_bg.add_child(center)
+
 	_panel = PanelContainer.new()
-	_panel.position = Vector2(390, 76)
-	_panel.size = Vector2(500, 560)
+	_panel.custom_minimum_size = Vector2(500, 0)
 	var st := StyleBoxFlat.new()
 	st.bg_color = Color(0.07, 0.06, 0.09, 0.94)
 	st.border_color = Color(0.72, 0.56, 0.30, 0.85)
@@ -95,7 +109,7 @@ func _build_ui() -> void:
 	st.set_corner_radius_all(6)
 	st.set_content_margin_all(24)
 	_panel.add_theme_stylebox_override("panel", st)
-	_bg.add_child(_panel)
+	center.add_child(_panel)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 12)
@@ -130,26 +144,54 @@ func _build_ui() -> void:
 	)
 	vbox.add_child(_btn_restart)
 
+	_btn_editor = Button.new()
+	_btn_editor.text = "3D LEVEL EDITOR"
+	_btn_editor.custom_minimum_size = Vector2(0, 36)
+	_btn_editor.add_theme_color_override("font_color", Color(1.0, 0.84, 0.36))
+	_btn_editor.pressed.connect(func():
+		close_menu()
+		emit_signal("editor_requested")
+	)
+	vbox.add_child(_btn_editor)
+
 	vbox.add_child(HSeparator.new())
 
-	# Level Selector (1-5)
+	# Level Selector (Surface Outpost S1 + Crypts L1-L5)
 	var l_row := HBoxContainer.new()
 	var l_lbl := Label.new()
 	l_lbl.text = "Campaign Level:"
 	l_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	l_row.add_child(l_lbl)
 	_lvl_btn = OptionButton.new()
-	for i in DungeonBuilder.LEVEL_TITLES.size():
-		_lvl_btn.add_item("L%d: %s" % [i + 1, DungeonBuilder.LEVEL_TITLES[i]])
-	_lvl_btn.selected = clampi(floor_depth - 1, 0, MAX_LEVELS - 1)
+	for lvl in range(MIN_LEVEL, MAX_LEVELS + 1):
+		var meta := DungeonBuilder.get_level_meta(lvl)
+		_lvl_btn.add_item("%s: %s" % [String(meta.code), String(meta.title)])
+	_lvl_btn.selected = clampi(floor_depth - MIN_LEVEL, 0, MAX_LEVELS - MIN_LEVEL)
 	_lvl_btn.item_selected.connect(func(idx: int):
-		var chosen := idx + 1
+		var chosen := MIN_LEVEL + idx
 		if chosen != floor_depth:
 			floor_depth = chosen
 			emit_signal("level_selected", chosen)
 	)
 	l_row.add_child(_lvl_btn)
 	vbox.add_child(l_row)
+
+	# Custom Saved Levels selector (shown when godot/levels/*.json exist)
+	_custom_row = HBoxContainer.new()
+	var c_lbl := Label.new()
+	c_lbl.text = "Custom Level:"
+	c_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_custom_row.add_child(c_lbl)
+	_custom_btn = OptionButton.new()
+	_custom_btn.item_selected.connect(func(idx: int):
+		if idx > 0:
+			var fn := _custom_btn.get_item_text(idx)
+			close_menu()
+			emit_signal("custom_level_selected", fn)
+	)
+	_custom_row.add_child(_custom_btn)
+	vbox.add_child(_custom_row)
+	_refresh_custom_levels()
 
 	# Difficulty
 	var d_row := HBoxContainer.new()
@@ -223,16 +265,38 @@ func _build_ui() -> void:
 	vbox.add_child(_btn_quit)
 
 
+func _refresh_custom_levels() -> void:
+	if _custom_btn == null or _custom_row == null:
+		return
+	_custom_btn.clear()
+	_custom_btn.add_item("-- Select --")
+	var saved := LevelStorage.list_levels()
+	for fn in saved:
+		_custom_btn.add_item(fn)
+	_custom_btn.selected = 0
+	_custom_row.visible = not saved.is_empty()
+
+
 func open_title() -> void:
 	_is_title_mode = true
 	is_menu_open = true
 	_bg.visible = true
+	_refresh_custom_levels()
+	_btn_editor.text = "RETURN TO LEVEL EDITOR (F5)" if return_to_editor else "3D LEVEL EDITOR"
+	var meta := DungeonBuilder.get_level_meta(floor_depth)
 	_title_lbl.text = "CRYPTS OF ASH & IRON"
-	_sub_lbl.text = "Level %d / %d  ·  5-Level Dark-Fantasy Campaign" % [floor_depth, MAX_LEVELS]
-	_btn_play.text = "DESCEND INTO LEVEL %d" % floor_depth
+	if not custom_level_data.is_empty():
+		_sub_lbl.text = "Custom Level  ·  %s" % String(custom_level_data.get("title", "Custom Level"))
+		_btn_play.text = "PLAY CUSTOM LEVEL"
+	elif DungeonBuilder.is_level_facility(floor_depth):
+		_sub_lbl.text = "%s · %s  ·  Dark-Fantasy FPS" % [String(meta.episode), String(meta.title)]
+		_btn_play.text = "DEPLOY TO %s" % String(meta.title).to_upper()
+	else:
+		_sub_lbl.text = "Level %d / %d  ·  %s" % [floor_depth, MAX_LEVELS, String(meta.title)]
+		_btn_play.text = "DESCEND INTO LEVEL %d" % floor_depth
 	_btn_restart.visible = false
 	if _lvl_btn:
-		_lvl_btn.selected = clampi(floor_depth - 1, 0, MAX_LEVELS - 1)
+		_lvl_btn.selected = clampi(floor_depth - MIN_LEVEL, 0, MAX_LEVELS - MIN_LEVEL)
 	get_tree().paused = true
 	if DisplayServer.get_name() != "headless":
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
@@ -242,12 +306,18 @@ func open_pause() -> void:
 	_is_title_mode = false
 	is_menu_open = true
 	_bg.visible = true
+	_refresh_custom_levels()
+	_btn_editor.text = "RETURN TO LEVEL EDITOR (F5)" if return_to_editor else "3D LEVEL EDITOR"
+	var meta := DungeonBuilder.get_level_meta(floor_depth)
 	_title_lbl.text = "PAUSED"
-	_sub_lbl.text = "Level %d / %d  ·  Ctrl+G toggles God Mode" % [floor_depth, MAX_LEVELS]
+	if not custom_level_data.is_empty():
+		_sub_lbl.text = "Custom: %s  ·  F5 returns to Editor" % String(custom_level_data.get("title", "Custom Level"))
+	else:
+		_sub_lbl.text = "%s: %s  ·  Ctrl+G toggles God Mode" % [String(meta.code), String(meta.title)]
 	_btn_play.text = "RESUME"
 	_btn_restart.visible = true
 	if _lvl_btn:
-		_lvl_btn.selected = clampi(floor_depth - 1, 0, MAX_LEVELS - 1)
+		_lvl_btn.selected = clampi(floor_depth - MIN_LEVEL, 0, MAX_LEVELS - MIN_LEVEL)
 	get_tree().paused = true
 	if DisplayServer.get_name() != "headless":
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
@@ -272,4 +342,4 @@ func _on_play_pressed() -> void:
 
 static func get_difficulty_scale() -> float:
 	var base: float = DIFF_MULT[clampi(difficulty, 0, DIFF_MULT.size() - 1)]
-	return base * (1.0 + float(floor_depth - 1) * 0.25)
+	return base * (1.0 + float(maxi(0, floor_depth - 1)) * 0.25)

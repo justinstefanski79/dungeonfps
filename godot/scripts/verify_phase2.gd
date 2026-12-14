@@ -1,6 +1,8 @@
 extends SceneTree
 
 func _initialize() -> void:
+	MenuUI.floor_depth = 1
+	MenuUI.sync_weapons_for_level(1)
 	var scene := load("res://scenes/main.tscn") as PackedScene
 	if scene == null:
 		push_error("Failed to load res://scenes/main.tscn")
@@ -82,15 +84,17 @@ func _run_checks(main_node: Node) -> void:
 			return
 	var phase_before: float = archer_sample._stride_phase
 	archer_sample.state = EnemyBase.State.CHASE
+	var max_bob: float = 0.0
 	for _i in range(12):
 		archer_sample._animate_limbs(0.05, 4.2, 0.45)
+		max_bob = maxf(max_bob, absf(archer_sample._model_root.position.y))
 	if not _assert(archer_sample._stride_phase > phase_before + 3.0, "Bone Archer stride phase did not advance with speed"):
 		return
 	var knee_l_rot: float = (archer_sample._limbs["KneeL"] as Node3D).rotation.x
 	var knee_r_rot: float = (archer_sample._limbs["KneeR"] as Node3D).rotation.x
 	if not _assert(knee_l_rot < -0.05 and knee_r_rot < -0.05, "Bone Archer knees did not flex during running gait"):
 		return
-	if not _assert(absf(archer_sample._model_root.position.y) > 0.002, "Bone Archer missing vertical stride bob"):
+	if not _assert(max_bob > 0.002, "Bone Archer missing vertical stride bob"):
 		return
 
 	# 3. Verify progressive unlock, magazine consumption, reload scaling & all 7 weapons
@@ -262,7 +266,8 @@ func _run_checks(main_node: Node) -> void:
 		return
 	var amb_test := AmbientAudio.new()
 	amb_test._ensure_streams_baked()
-	if not _assert(AmbientAudio._cached_streams.size() == 4, "AmbientAudio should bake 4 WAV streams"):
+	if not _assert(AmbientAudio._cached_streams.size() == 5 and AmbientAudio._cached_streams.has("facility_hum"),
+		"AmbientAudio should bake 5 WAV streams including facility_hum"):
 		amb_test.free()
 		return
 	amb_test.free()
@@ -283,7 +288,20 @@ func _run_checks(main_node: Node) -> void:
 		return
 	ca_test.free()
 
-	print("PHASE 2+3 VERIFICATION PASS | GLBs: 24 | Archetypes: 7 | Enemies: %d | Pickups: %d | Weapons: 7 | Urns: %d | Traps: %d | DecalsCap: %d | AudioBuses: %d | IronKey+Gate: OK | BossVictory: OK" % [
-		encounter.total_enemies, encounter.pickups.size(), hazards.urns.size(), hazards.spike_traps.size(), combat._decals.size(), AudioServer.bus_count
+	# Open-source audio pack verification (Freedoom BSD + Kenney CC0 + A/B fallback)
+	CombatAudio._ensure_external_loaded()
+	if not _assert(CombatAudio._cached_external.size() == CombatAudio.EXTERNAL_SFX.size(),
+		"CombatAudio should load all %d external SFX cues, got %d" % [CombatAudio.EXTERNAL_SFX.size(), CombatAudio._cached_external.size()]):
+		return
+	AmbientAudio._ensure_external_loaded()
+	if not _assert(AmbientAudio._external_footsteps.size() == 5 and AmbientAudio._external_stone_grind != null,
+		"AmbientAudio should load 5 external footsteps + stone_grind"):
+		return
+	if not _assert(FileAccess.file_exists("res://assets/audio/LICENSES.md"),
+		"Missing open-source audio attribution file res://assets/audio/LICENSES.md"):
+		return
+
+	print("PHASE 2+3 VERIFICATION PASS | GLBs: 24 | Archetypes: 7 | Enemies: %d | Pickups: %d | Weapons: 7 | Urns: %d | Traps: %d | DecalsCap: %d | AudioBuses: %d | ExtSFX: %d+%d | IronKey+Gate: OK | BossVictory: OK" % [
+		encounter.total_enemies, encounter.pickups.size(), hazards.urns.size(), hazards.spike_traps.size(), combat._decals.size(), AudioServer.bus_count, CombatAudio._cached_external.size(), AmbientAudio._external_footsteps.size() + 1
 	])
 	quit(0)

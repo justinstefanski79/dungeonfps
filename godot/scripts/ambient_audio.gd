@@ -3,14 +3,28 @@ extends Node
 
 const AMBIENT_RATE := 22050
 const SFX_RATE := 44100
+const SFX_BASE := "res://assets/audio/sfx/"
+
+const EXTERNAL_FOOTSTEPS := [
+	"kenney_footstep_concrete_000.ogg",
+	"kenney_footstep_concrete_001.ogg",
+	"kenney_footstep_concrete_002.ogg",
+	"kenney_footstep_concrete_003.ogg",
+	"kenney_footstep_concrete_004.ogg",
+]
+const EXTERNAL_STONE_GRIND := "fd_dsstnmov.wav"
 
 static var _buses_configured: bool = false
 static var _cached_streams: Dictionary = {}
+static var _external_footsteps: Array[AudioStream] = []
+static var _external_stone_grind: AudioStream = null
+static var _external_loaded: bool = false
 
 var _amb_player: AudioStreamPlayer
 var _drip_player: AudioStreamPlayer
 var _step_player: AudioStreamPlayer
 var _gate_player: AudioStreamPlayer
+var _last_step_idx: int = -1
 
 var _drip_timer: float = 3.2
 var _rng: int = 0x51A7C0DE
@@ -25,11 +39,13 @@ func _ready() -> void:
 
 	_ensure_audio_buses()
 	_ensure_streams_baked()
+	_ensure_external_loaded()
 
 	_amb_player = AudioStreamPlayer.new()
 	_amb_player.bus = "Ambient"
-	_amb_player.stream = _cached_streams["cavern_loop"]
-	_amb_player.volume_db = -8.0
+	var is_fac := DungeonBuilder.is_level_facility(MenuUI.floor_depth)
+	_amb_player.stream = _cached_streams["facility_hum" if is_fac else "cavern_loop"]
+	_amb_player.volume_db = -10.5 if is_fac else -8.0
 	add_child(_amb_player)
 	_amb_player.play()
 
@@ -108,16 +124,48 @@ static func _ensure_audio_buses() -> void:
 		AudioServer.set_bus_send(mus_idx, "Master")
 
 
+static func _ensure_external_loaded() -> void:
+	if _external_loaded:
+		return
+	_external_loaded = true
+	for fname in EXTERNAL_FOOTSTEPS:
+		var path: String = SFX_BASE + String(fname)
+		if ResourceLoader.exists(path):
+			var s := load(path) as AudioStream
+			if s != null:
+				_external_footsteps.append(s)
+	var gate_path: String = SFX_BASE + EXTERNAL_STONE_GRIND
+	if ResourceLoader.exists(gate_path):
+		_external_stone_grind = load(gate_path) as AudioStream
+
+
 func play_footstep() -> void:
 	if _headless or _step_player == null:
 		return
-	_step_player.pitch_scale = randf_range(0.86, 1.15)
+	if not _external_footsteps.is_empty():
+		var idx: int = randi() % _external_footsteps.size()
+		if _external_footsteps.size() > 1 and idx == _last_step_idx:
+			idx = (idx + 1) % _external_footsteps.size()
+		_last_step_idx = idx
+		_step_player.stream = _external_footsteps[idx]
+		_step_player.volume_db = -3.0
+		_step_player.pitch_scale = randf_range(0.92, 1.08)
+	else:
+		_step_player.stream = _cached_streams["footstep"]
+		_step_player.volume_db = -4.0
+		_step_player.pitch_scale = randf_range(0.86, 1.15)
 	_step_player.play()
 
 
 func play_stone_grind() -> void:
 	if _headless or _gate_player == null:
 		return
+	if _external_stone_grind != null:
+		_gate_player.stream = _external_stone_grind
+		_gate_player.volume_db = -2.5
+	else:
+		_gate_player.stream = _cached_streams["stone_grind"]
+		_gate_player.volume_db = -3.0
 	_gate_player.pitch_scale = randf_range(0.95, 1.05)
 	_gate_player.play()
 
@@ -132,6 +180,8 @@ func _next_noise() -> float:
 func _process(delta: float) -> void:
 	if _headless or _drip_player == null:
 		return
+	if DungeonBuilder.is_level_facility(MenuUI.floor_depth):
+		return
 	_drip_timer -= delta
 	if _drip_timer <= 0.0:
 		_drip_timer = randf_range(3.2, 8.5)
@@ -144,9 +194,56 @@ func _ensure_streams_baked() -> void:
 	if not _cached_streams.is_empty():
 		return
 	_cached_streams["cavern_loop"] = _bake_cavern_loop(6.0)
+	_cached_streams["facility_hum"] = _bake_facility_hum(6.0)
 	_cached_streams["drip"] = _bake_drip()
 	_cached_streams["footstep"] = _bake_footstep()
 	_cached_streams["stone_grind"] = _bake_stone_grind()
+
+
+func _bake_facility_hum(duration: float) -> AudioStreamWAV:
+	# Seamless stereo HVAC airflow + subtle 60/120 Hz fluorescent ballast hum
+	var count := int(duration * AMBIENT_RATE)
+	var fade := int(0.35 * AMBIENT_RATE)
+	var total := count + fade
+	var dt := 1.0 / float(AMBIENT_RATE)
+	var f60 := roundf(60.0 * duration) / duration
+	var f120 := roundf(120.0 * duration) / duration
+
+	var buf_l := PackedFloat32Array()
+	var buf_r := PackedFloat32Array()
+	buf_l.resize(total)
+	buf_r.resize(total)
+
+	var bl := 0.0
+	var br := 0.0
+	for i in total:
+		var t := float(i) * dt
+		bl = clampf(bl * 0.96 + _next_noise() * 0.045, -0.7, 0.7)
+		br = clampf(br * 0.96 + _next_noise() * 0.045, -0.7, 0.7)
+		var hum := (sin(t * TAU * f60) * 0.018 + sin(t * TAU * f120) * 0.008)
+		buf_l[i] = clampf(bl * 0.095 + hum, -1.0, 1.0)
+		buf_r[i] = clampf(br * 0.095 + hum, -1.0, 1.0)
+
+	for i in fade:
+		var w := float(i) / float(fade)
+		buf_l[i] = buf_l[i] * w + buf_l[count + i] * (1.0 - w)
+		buf_r[i] = buf_r[i] * w + buf_r[count + i] * (1.0 - w)
+
+	var data := PackedByteArray()
+	data.resize(count * 4)
+	for i in count:
+		data.encode_s16(i * 4, int(clampf(buf_l[i], -1.0, 1.0) * 32767.0))
+		data.encode_s16(i * 4 + 2, int(clampf(buf_r[i], -1.0, 1.0) * 32767.0))
+
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = AMBIENT_RATE
+	wav.stereo = true
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = count
+	wav.data = data
+	return wav
 
 
 func _bake_cavern_loop(duration: float) -> AudioStreamWAV:

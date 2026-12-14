@@ -72,16 +72,45 @@ class CrosshairDraw extends Control:
 
 class MinimapDraw extends Control:
 	var hud: CombatHUD
-	func _draw() -> void:
-		if hud == null or hud.dungeon == null or hud.player == null:
-			return
-		var bg := Rect2(Vector2.ZERO, size)
-		draw_rect(bg, Color(0.04, 0.04, 0.06, 0.78))
-		draw_rect(bg, Color(0.55, 0.45, 0.30, 0.75), false, 2.0)
+	var _cache_key: String = ""
+	var _min_gx: int = 0
+	var _min_gz: int = 0
+	var _cell_px: float = 2.0
+	var _off_x: float = 0.0
+	var _off_z: float = 0.0
+	var _cached_rects: Array = []
 
-		var cell_px := size.x / float(DungeonBuilder.GRID_W)
+	func _rebuild_cache() -> void:
+		_cached_rects.clear()
+		var min_gx := DungeonBuilder.GRID_W
+		var min_gz := DungeonBuilder.GRID_H
+		var max_gx := 0
+		var max_gz := 0
 		for gz in DungeonBuilder.GRID_H:
 			for gx in DungeonBuilder.GRID_W:
+				var c0: Dictionary = hud.dungeon.cells[gz * DungeonBuilder.GRID_W + gx]
+				if int(c0.type) != DungeonBuilder.CellType.SOLID:
+					if gx < min_gx: min_gx = gx
+					if gx > max_gx: max_gx = gx
+					if gz < min_gz: min_gz = gz
+					if gz > max_gz: max_gz = gz
+		if min_gx > max_gx:
+			min_gx = 0; max_gx = DungeonBuilder.GRID_W - 1
+			min_gz = 0; max_gz = DungeonBuilder.GRID_H - 1
+		var pad := 2
+		min_gx = maxi(0, min_gx - pad)
+		min_gz = maxi(0, min_gz - pad)
+		max_gx = mini(DungeonBuilder.GRID_W - 1, max_gx + pad)
+		max_gz = mini(DungeonBuilder.GRID_H - 1, max_gz + pad)
+		var span := float(maxi(max_gx - min_gx + 1, max_gz - min_gz + 1))
+		_min_gx = min_gx
+		_min_gz = min_gz
+		_cell_px = size.x / span
+		_off_x = (size.x - float(max_gx - min_gx + 1) * _cell_px) * 0.5
+		_off_z = (size.y - float(max_gz - min_gz + 1) * _cell_px) * 0.5
+
+		for gz in range(min_gz, max_gz + 1):
+			for gx in range(min_gx, max_gx + 1):
 				var c: Dictionary = hud.dungeon.cells[gz * DungeonBuilder.GRID_W + gx]
 				var t: int = c.type
 				if t == DungeonBuilder.CellType.SOLID:
@@ -95,38 +124,59 @@ class MinimapDraw extends Control:
 					col = Color(0.95, 0.72, 0.20, 0.95)
 				elif t == DungeonBuilder.CellType.SECRET_WALL and not hud.dungeon.secret_open:
 					col = Color(0.10, 0.10, 0.14, 0.95)
-				draw_rect(Rect2(gx * cell_px, gz * cell_px, cell_px + 0.5, cell_px + 0.5), col)
+				_cached_rects.append([Rect2(_off_x + (gx - min_gx) * _cell_px, _off_z + (gz - min_gz) * _cell_px, _cell_px + 0.5, _cell_px + 0.5), col])
+
+	func _draw() -> void:
+		if hud == null or hud.dungeon == null or hud.player == null:
+			return
+		var bg := Rect2(Vector2.ZERO, size)
+		draw_rect(bg, Color(0.04, 0.04, 0.06, 0.78))
+		draw_rect(bg, Color(0.55, 0.45, 0.30, 0.75), false, 2.0)
+
+		var ck := "%d:%s:%s:%s:%d:%d" % [
+			hud.dungeon.current_level, hud.dungeon.custom_title,
+			str(hud.dungeon.gate_open), str(hud.dungeon.secret_open),
+			int(size.x), hud.dungeon.cells.size()
+		]
+		if ck != _cache_key:
+			_cache_key = ck
+			_rebuild_cache()
+
+		for rc in _cached_rects:
+			draw_rect(rc[0], rc[1])
+
+		var map_pt := func(wp: Vector3) -> Vector2:
+			return Vector2(
+				_off_x + (wp.x / DungeonBuilder.CELL_SIZE - float(_min_gx)) * _cell_px,
+				_off_z + (wp.z / DungeonBuilder.CELL_SIZE - float(_min_gz)) * _cell_px
+			)
 
 		# Iron Key marker
 		if hud.encounter and hud.encounter.iron_key_pickup and is_instance_valid(hud.encounter.iron_key_pickup) and not hud.encounter.iron_key_pickup.collected:
-			var kp := hud.encounter.iron_key_pickup.global_position
-			var kx := (kp.x / DungeonBuilder.CELL_SIZE) * cell_px
-			var kz := (kp.z / DungeonBuilder.CELL_SIZE) * cell_px
-			draw_circle(Vector2(kx, kz), 3.4, Color(1.0, 0.85, 0.22))
+			draw_circle(map_pt.call(hud.encounter.iron_key_pickup.global_position), 3.4, Color(1.0, 0.85, 0.22))
 
 		# Uncollected Weapon Pedestal markers
 		if hud.encounter:
 			for wp in hud.encounter.weapon_pickups:
 				if not is_instance_valid(wp) or wp.collected:
 					continue
-				var wx := (wp.global_position.x / DungeonBuilder.CELL_SIZE) * cell_px
-				var wz := (wp.global_position.z / DungeonBuilder.CELL_SIZE) * cell_px
+				var wp2: Vector2 = map_pt.call(wp.global_position)
 				var wcol := Color(0.38, 0.88, 1.0) if wp.weapon_id == PlayerExplorer.WeaponId.ASTRAL_STAFF else Color(1.0, 0.72, 0.25)
-				draw_rect(Rect2(wx - 2.6, wz - 2.6, 5.2, 5.2), wcol)
+				draw_rect(Rect2(wp2.x - 2.6, wp2.y - 2.6, 5.2, 5.2), wcol)
+
+		# Exit Lift Switch marker on non-boss facility levels
+		if hud.dungeon.is_exit_switch_level() and hud.dungeon.exit_pos != Vector3.ZERO:
+			draw_circle(map_pt.call(hud.dungeon.exit_pos), 4.0, Color(0.25, 1.0, 0.55))
 
 		# Active enemies
 		if hud.encounter:
 			for e in hud.encounter.get_living_enemies():
 				if e.state == EnemyBase.State.DORMANT:
 					continue
-				var ex := (e.global_position.x / DungeonBuilder.CELL_SIZE) * cell_px
-				var ez := (e.global_position.z / DungeonBuilder.CELL_SIZE) * cell_px
-				draw_circle(Vector2(ex, ez), 3.6 if e.is_boss else 2.4, Color(1.0, 0.22, 0.18))
+				draw_circle(map_pt.call(e.global_position), 3.6 if e.is_boss else 2.4, Color(1.0, 0.22, 0.18))
 
 		# Player position & heading
-		var px := (hud.player.global_position.x / DungeonBuilder.CELL_SIZE) * cell_px
-		var pz := (hud.player.global_position.z / DungeonBuilder.CELL_SIZE) * cell_px
-		var p2 := Vector2(px, pz)
+		var p2: Vector2 = map_pt.call(hud.player.global_position)
 		var fwd := -hud.player.global_transform.basis.z
 		var f2 := Vector2(fwd.x, fwd.z).normalized()
 		draw_circle(p2, 3.2, Color(0.35, 0.95, 0.55))
@@ -157,12 +207,14 @@ func _build_ui() -> void:
 	_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_vignette)
 
-	# Crosshair
+	# Crosshair (dead-center at any resolution/aspect)
 	var ch := CrosshairDraw.new()
 	ch.hud = self
 	ch.set_anchors_preset(Control.PRESET_CENTER)
-	ch.size = Vector2(64, 64)
-	ch.position = Vector2(-32, -32)
+	ch.offset_left = -32.0
+	ch.offset_top = -32.0
+	ch.offset_right = 32.0
+	ch.offset_bottom = 32.0
 	ch.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(ch)
 	_crosshair = ch
@@ -190,16 +242,28 @@ func _build_ui() -> void:
 	# Top-center Banner
 	_banner_label = Label.new()
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_banner_label.position = Vector2(240, 22)
-	_banner_label.size = Vector2(800, 38)
+	_banner_label.anchor_left = 0.5
+	_banner_label.anchor_right = 0.5
+	_banner_label.anchor_top = 0.0
+	_banner_label.anchor_bottom = 0.0
+	_banner_label.offset_left = -400.0
+	_banner_label.offset_right = 400.0
+	_banner_label.offset_top = 22.0
+	_banner_label.offset_bottom = 60.0
 	_banner_label.add_theme_font_size_override("font_size", 24)
 	_banner_label.add_theme_color_override("font_color", Color(1.0, 0.80, 0.36))
 	add_child(_banner_label)
 
 	# Boss Health Bar (top-center)
 	_boss_box = Control.new()
-	_boss_box.position = Vector2(360, 62)
-	_boss_box.size = Vector2(560, 46)
+	_boss_box.anchor_left = 0.5
+	_boss_box.anchor_right = 0.5
+	_boss_box.anchor_top = 0.0
+	_boss_box.anchor_bottom = 0.0
+	_boss_box.offset_left = -280.0
+	_boss_box.offset_right = 280.0
+	_boss_box.offset_top = 62.0
+	_boss_box.offset_bottom = 108.0
 	_boss_box.visible = false
 	add_child(_boss_box)
 
@@ -222,78 +286,108 @@ func _build_ui() -> void:
 	# Top-right Minimap
 	var mm := MinimapDraw.new()
 	mm.hud = self
-	mm.position = Vector2(1280 - 196, 16)
-	mm.size = Vector2(180, 180)
+	mm.anchor_left = 1.0
+	mm.anchor_right = 1.0
+	mm.anchor_top = 0.0
+	mm.anchor_bottom = 0.0
+	mm.offset_left = -196.0
+	mm.offset_right = -16.0
+	mm.offset_top = 16.0
+	mm.offset_bottom = 196.0
 	add_child(mm)
 	_minimap = mm
 
 	# Bottom-left Health / Armor / Key
+	var bl_box := Control.new()
+	bl_box.anchor_left = 0.0
+	bl_box.anchor_right = 0.0
+	bl_box.anchor_top = 1.0
+	bl_box.anchor_bottom = 1.0
+	bl_box.offset_left = 18.0
+	bl_box.offset_right = 306.0
+	bl_box.offset_top = -126.0
+	bl_box.offset_bottom = -20.0
+	bl_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(bl_box)
+
 	var hp_panel := ColorRect.new()
-	hp_panel.position = Vector2(18, 622)
+	hp_panel.position = Vector2(0, 28)
 	hp_panel.size = Vector2(288, 78)
 	hp_panel.color = Color(0.05, 0.05, 0.07, 0.72)
-	add_child(hp_panel)
+	bl_box.add_child(hp_panel)
 
 	var hst := _make_bar_style(Color(0.14, 0.05, 0.05, 0.9), Color(0.78, 0.14, 0.14))
 	_hp_bar = ProgressBar.new()
-	_hp_bar.position = Vector2(28, 634)
+	_hp_bar.position = Vector2(10, 40)
 	_hp_bar.size = Vector2(196, 20)
 	_hp_bar.max_value = 100.0
 	_hp_bar.show_percentage = false
 	_hp_bar.add_theme_stylebox_override("background", hst[0])
 	_hp_bar.add_theme_stylebox_override("fill", hst[1])
-	add_child(_hp_bar)
+	bl_box.add_child(_hp_bar)
 
 	_hp_val = Label.new()
-	_hp_val.position = Vector2(232, 632)
+	_hp_val.position = Vector2(214, 38)
 	_hp_val.add_theme_font_size_override("font_size", 16)
 	_hp_val.add_theme_color_override("font_color", Color(1.0, 0.75, 0.75))
-	add_child(_hp_val)
+	bl_box.add_child(_hp_val)
 
 	var ast := _make_bar_style(Color(0.05, 0.09, 0.14, 0.9), Color(0.24, 0.62, 0.88))
 	_ar_bar = ProgressBar.new()
-	_ar_bar.position = Vector2(28, 662)
+	_ar_bar.position = Vector2(10, 68)
 	_ar_bar.size = Vector2(196, 18)
 	_ar_bar.max_value = 100.0
 	_ar_bar.show_percentage = false
 	_ar_bar.add_theme_stylebox_override("background", ast[0])
 	_ar_bar.add_theme_stylebox_override("fill", ast[1])
-	add_child(_ar_bar)
+	bl_box.add_child(_ar_bar)
 
 	_ar_val = Label.new()
-	_ar_val.position = Vector2(232, 660)
+	_ar_val.position = Vector2(214, 66)
 	_ar_val.add_theme_font_size_override("font_size", 15)
 	_ar_val.add_theme_color_override("font_color", Color(0.72, 0.88, 1.0))
-	add_child(_ar_val)
+	bl_box.add_child(_ar_val)
 
 	_key_label = Label.new()
-	_key_label.position = Vector2(28, 594)
+	_key_label.position = Vector2(10, 0)
 	_key_label.add_theme_font_size_override("font_size", 16)
 	_key_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.26))
 	_key_label.text = ""
-	add_child(_key_label)
+	bl_box.add_child(_key_label)
 
 	# Bottom-right Weapon & Ammo
+	var br_box := Control.new()
+	br_box.anchor_left = 1.0
+	br_box.anchor_right = 1.0
+	br_box.anchor_top = 1.0
+	br_box.anchor_bottom = 1.0
+	br_box.offset_left = -384.0
+	br_box.offset_right = -18.0
+	br_box.offset_top = -110.0
+	br_box.offset_bottom = -18.0
+	br_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(br_box)
+
 	var wp_panel := ColorRect.new()
-	wp_panel.position = Vector2(1280 - 384, 610)
+	wp_panel.position = Vector2(0, 0)
 	wp_panel.size = Vector2(366, 92)
 	wp_panel.color = Color(0.05, 0.05, 0.07, 0.76)
-	add_child(wp_panel)
+	br_box.add_child(wp_panel)
 
 	_weapon_label = Label.new()
-	_weapon_label.position = Vector2(1280 - 372, 615)
+	_weapon_label.position = Vector2(12, 5)
 	_weapon_label.add_theme_font_size_override("font_size", 16)
 	_weapon_label.add_theme_color_override("font_color", Color(0.95, 0.85, 0.65))
-	add_child(_weapon_label)
+	br_box.add_child(_weapon_label)
 
 	_ammo_label = Label.new()
-	_ammo_label.position = Vector2(1280 - 372, 637)
+	_ammo_label.position = Vector2(12, 27)
 	_ammo_label.add_theme_font_size_override("font_size", 21)
 	_ammo_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.34))
-	add_child(_ammo_label)
+	br_box.add_child(_ammo_label)
 
 	_reload_bar = ProgressBar.new()
-	_reload_bar.position = Vector2(1280 - 372, 666)
+	_reload_bar.position = Vector2(12, 56)
 	_reload_bar.size = Vector2(342, 8)
 	_reload_bar.max_value = 1.0
 	_reload_bar.show_percentage = false
@@ -301,18 +395,24 @@ func _build_ui() -> void:
 	_reload_bar.add_theme_stylebox_override("background", rst[0])
 	_reload_bar.add_theme_stylebox_override("fill", rst[1])
 	_reload_bar.visible = false
-	add_child(_reload_bar)
+	br_box.add_child(_reload_bar)
 
 	_slots_label = Label.new()
-	_slots_label.position = Vector2(1280 - 372, 679)
+	_slots_label.position = Vector2(12, 69)
 	_slots_label.add_theme_font_size_override("font_size", 11)
 	_slots_label.add_theme_color_override("font_color", Color(0.76, 0.74, 0.80))
-	add_child(_slots_label)
+	br_box.add_child(_slots_label)
 
 	# Controls hint bottom-center
 	var hint := Label.new()
-	hint.position = Vector2(315, 686)
-	hint.size = Vector2(580, 22)
+	hint.anchor_left = 0.5
+	hint.anchor_right = 0.5
+	hint.anchor_top = 1.0
+	hint.anchor_bottom = 1.0
+	hint.offset_left = -290.0
+	hint.offset_right = 290.0
+	hint.offset_top = -34.0
+	hint.offset_bottom = -12.0
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 12)
 	hint.add_theme_color_override("font_color", Color(0.72, 0.70, 0.76, 0.75))
@@ -328,15 +428,27 @@ func _build_ui() -> void:
 
 	_overlay_title = Label.new()
 	_overlay_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_overlay_title.position = Vector2(240, 260)
-	_overlay_title.size = Vector2(800, 64)
+	_overlay_title.anchor_left = 0.5
+	_overlay_title.anchor_right = 0.5
+	_overlay_title.anchor_top = 0.5
+	_overlay_title.anchor_bottom = 0.5
+	_overlay_title.offset_left = -460.0
+	_overlay_title.offset_right = 460.0
+	_overlay_title.offset_top = -100.0
+	_overlay_title.offset_bottom = -36.0
 	_overlay_title.add_theme_font_size_override("font_size", 46)
 	_overlay.add_child(_overlay_title)
 
 	_overlay_sub = Label.new()
 	_overlay_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_overlay_sub.position = Vector2(240, 336)
-	_overlay_sub.size = Vector2(800, 140)
+	_overlay_sub.anchor_left = 0.5
+	_overlay_sub.anchor_right = 0.5
+	_overlay_sub.anchor_top = 0.5
+	_overlay_sub.anchor_bottom = 0.5
+	_overlay_sub.offset_left = -460.0
+	_overlay_sub.offset_right = 460.0
+	_overlay_sub.offset_top = -24.0
+	_overlay_sub.offset_bottom = 130.0
 	_overlay_sub.add_theme_font_size_override("font_size", 20)
 	_overlay_sub.add_theme_color_override("font_color", Color(0.88, 0.84, 0.78))
 	_overlay.add_child(_overlay_sub)
@@ -373,13 +485,23 @@ func refresh_stats() -> void:
 	if player.god_mode:
 		badges.append("[GOD MODE]")
 	if player.has_iron_key:
-		badges.append("[IRON KEY HELD]")
+		if dungeon and dungeon.is_facility_theme():
+			badges.append("[SECURITY KEYCARD]")
+		else:
+			badges.append("[IRON KEY HELD]")
 	_key_label.text = "  ".join(badges)
 
 
 func set_sector_name(sec: String) -> void:
+	if dungeon and dungeon.custom_map_mode:
+		_sector_label.text = "CUSTOM LEVEL  ·  %s" % dungeon.get_level_title().to_upper()
+		return
+	var meta := DungeonBuilder.get_level_meta(MenuUI.floor_depth)
 	var ltitle := dungeon.get_level_title().to_upper() if dungeon else "CRYPTS"
-	_sector_label.text = "LEVEL %d / 5  ·  %s  —  %s" % [MenuUI.floor_depth, ltitle, sec.to_upper()]
+	if dungeon and dungeon.is_facility_theme():
+		_sector_label.text = "%s %s  ·  %s  —  %s" % [String(meta.episode), String(meta.code), ltitle, sec.to_upper()]
+	else:
+		_sector_label.text = "LEVEL %d / 5  ·  %s  —  %s" % [MenuUI.floor_depth, ltitle, sec.to_upper()]
 
 
 func set_kill_count(kills: int, total: int) -> void:
@@ -431,21 +553,32 @@ func show_end_screen(is_victory: bool, kills: int, total: int, urns_broken: int 
 		kills, total, sec_str, urns_broken, total_urns, int(_elapsed) / 60, int(_elapsed) % 60
 	]
 	if is_victory:
-		if MenuUI.floor_depth >= MenuUI.MAX_LEVELS:
+		if dungeon and dungeon.custom_map_mode:
+			_overlay_title.text = "%s — CLEARED!" % dungeon.get_level_title().to_upper()
+			_overlay_title.add_theme_color_override("font_color", Color(1.0, 0.84, 0.28))
+			var back_hint := "Press [F5] to Return to Level Editor   |   " if MenuUI.return_to_editor else ""
+			_overlay_sub.text = "%s\n\n%sPress [R] to Replay Level" % [stats_line, back_hint]
+		elif MenuUI.floor_depth >= MenuUI.MAX_LEVELS:
 			_overlay_title.text = "CAMPAIGN VICTORY — MALAKOR VANQUISHED!"
 			_overlay_title.add_theme_color_override("font_color", Color(1.0, 0.84, 0.28))
 			_overlay_sub.text = "You conquered all 5 levels of the Crypts of Ash & Iron!\n%s\nPress [R] to Play Again from Level 1" % stats_line
 		else:
-			_overlay_title.text = "LEVEL %d INTERMISSION — CLEARED!" % MenuUI.floor_depth
+			var next_lvl := MenuUI.floor_depth + 1
+			var next_title := DungeonBuilder.get_level_title_for(next_lvl)
+			if dungeon and dungeon.is_facility_theme():
+				_overlay_title.text = "%s CLEARED — LIFT ACTIVATED!" % dungeon.get_level_title().to_upper()
+			else:
+				_overlay_title.text = "LEVEL %d INTERMISSION — CLEARED!" % MenuUI.floor_depth
 			_overlay_title.add_theme_color_override("font_color", Color(1.0, 0.80, 0.30))
 			_overlay_sub.text = "%s\n\nPress [ENTER] or [N] to Descend to Level %d: %s   |   [R] Replay Campaign" % [
-				stats_line, MenuUI.floor_depth + 1, DungeonBuilder.LEVEL_TITLES[MenuUI.floor_depth]
+				stats_line, next_lvl, next_title
 			]
 	else:
 		_overlay_title.text = "YOU HAVE FALLEN"
 		_overlay_title.add_theme_color_override("font_color", Color(0.95, 0.18, 0.14))
-		_overlay_sub.text = "Level %d / 5   |   %s\nPress [R] to Retry Level %d" % [
-			MenuUI.floor_depth, stats_line, MenuUI.floor_depth
+		var cur_code := String(DungeonBuilder.get_level_meta(MenuUI.floor_depth).code)
+		_overlay_sub.text = "%s (%s)   |   %s\nPress [R] to Retry" % [
+			cur_code, dungeon.get_level_title() if dungeon else "", stats_line
 		]
 
 

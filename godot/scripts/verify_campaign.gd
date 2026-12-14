@@ -2,6 +2,7 @@ extends SceneTree
 
 var _cur_level: int = 1
 var _scene: PackedScene
+var _t0_ms: int = 0
 
 
 func _initialize() -> void:
@@ -15,12 +16,14 @@ func _initialize() -> void:
 		push_error("Failed to load res://assets/models/enemies/ashen_overlord.glb")
 		quit(1)
 		return
-	_test_level(1)
+	_test_level(MenuUI.MIN_LEVEL)
 
 
 func _test_level(lvl: int) -> void:
 	_cur_level = lvl
+	_t0_ms = Time.get_ticks_msec()
 	MenuUI.floor_depth = lvl
+	MenuUI.sync_weapons_for_level(lvl)
 	var inst := _scene.instantiate()
 	root.add_child(inst)
 	call_deferred("_verify_level_node", inst, lvl)
@@ -44,6 +47,53 @@ func _verify_level_node(main_node: Node, lvl: int) -> void:
 		return
 	if not _assert(dungeon.is_walkable_world(dungeon.player_start, false), "player_start not walkable"):
 		return
+
+	# Surface Facility Levels S1 (-3) through S4 (0): Non-Boss, Security Keycard + Airlock + Descent Lift Exit
+	if dungeon.is_facility_theme():
+		var meta := DungeonBuilder.get_level_meta(lvl)
+		if lvl == -3:
+			if not _assert(player.is_weapon_unlocked(PlayerExplorer.WeaponId.MACE) and not player.is_weapon_unlocked(PlayerExplorer.WeaponId.REVOLVER),
+				"Surface S1 intro should start Mace-only with Revolver locked"):
+				return
+			if not _assert(player.active_weapon == PlayerExplorer.WeaponId.MACE, "Surface S1 intro should start holding Mace"):
+				return
+			if not _assert(encounter.enemies.size() >= 8 and encounter.enemies.size() <= 15,
+				"Expected sparse S1 surface enemies (8..15), got " + str(encounter.enemies.size())):
+				return
+			if not _assert(encounter.weapon_pickups.size() == 1 and encounter.weapon_pickups[0].weapon_id == PlayerExplorer.WeaponId.REVOLVER,
+				"Expected Revolver pickup in IN CASE OF EMERGENCY cabinet"):
+				return
+			if not _assert(encounter.weapon_pickups[0].try_collect(player) and player.is_weapon_unlocked(PlayerExplorer.WeaponId.REVOLVER),
+				"Collecting Revolver from emergency box failed"):
+				return
+		else:
+			if not _assert(encounter.enemies.size() >= 12, "Expected >= 12 enemies on %s, got %d" % [String(meta.code), encounter.enemies.size()]):
+				return
+			if not _assert(dungeon.custom_props.size() >= 12, "Expected >= 12 facility tech props on %s, got %d" % [String(meta.code), dungeon.custom_props.size()]):
+				return
+		if not _assert(encounter.boss_enemy == null, "Surface facility level must not have a boss"):
+			return
+		# Security Keycard + Airlock Gate
+		var f_lock := dungeon.try_interact(dungeon.gate_pos, false)
+		if not _assert(f_lock.contains("SEALED"), "Excavation Airlock should start sealed"):
+			return
+		if not _assert(encounter.iron_key_pickup.try_collect(player) and player.has_iron_key, "Security Keycard pickup failed"):
+			return
+		var f_open := dungeon.try_interact(dungeon.gate_pos, player.has_iron_key)
+		if not _assert(f_open.contains("OPENED") and dungeon.gate_open, "Excavation Airlock failed to open"):
+			return
+		# Non-boss Descent Lift Exit Switch
+		main_node._on_interact(dungeon.exit_pos)
+		if not _assert(dungeon.exit_activated and player.victory, "Activating Descent Lift switch must complete surface level"):
+			return
+		var dt_ms := Time.get_ticks_msec() - _t0_ms
+		print("  [PASS] Surface %s (%s) | %dms | Theme: facility | Props: %d | Enemies: %d | Pickups: %d | Crates/Urns: %d | Descent Lift: OK" % [
+			String(meta.code), dungeon.get_level_title(), dt_ms, dungeon.custom_props.size(), encounter.total_enemies, encounter.pickups.size(), hazards.urns.size()
+		])
+		main_node.queue_free()
+		call_deferred("_test_level", lvl + 1)
+		return
+
 	if not _assert(encounter.enemies.size() >= 18, "Too few enemies: " + str(encounter.enemies.size())):
 		return
 	if not _assert(encounter.boss_enemy != null, "Missing level boss"):
@@ -113,8 +163,9 @@ func _verify_level_node(main_node: Node, lvl: int) -> void:
 	if not _assert(killed and player.victory, "Killing boss must trigger victory"):
 		return
 
-	print("  [PASS] Level %d (%s) | Boss: %s [%s] | Enemies: %d | Pickups: %d | Urns: %d | Traps: %d | LavaRamps: %d" % [
-		lvl, dungeon.get_level_title(), boss.display_name, boss.boss_role, encounter.total_enemies,
+	var dt_ms := Time.get_ticks_msec() - _t0_ms
+	print("  [PASS] Level %d (%s) | %dms | Boss: %s [%s] | Enemies: %d | Pickups: %d | Urns: %d | Traps: %d | LavaRamps: %d" % [
+		lvl, dungeon.get_level_title(), dt_ms, boss.display_name, boss.boss_role, encounter.total_enemies,
 		encounter.pickups.size(), hazards.urns.size(), hazards.spike_traps.size(), dungeon.lava_ramps.size()
 	])
 
@@ -122,5 +173,5 @@ func _verify_level_node(main_node: Node, lvl: int) -> void:
 	if lvl < 5:
 		call_deferred("_test_level", lvl + 1)
 	else:
-		print("ALL 5 CAMPAIGN LEVELS + FINAL BOSS (MALAKOR) VERIFIED SUCCESSFULLY!")
+		print("ALL 9 CAMPAIGN LEVELS (SURFACE OUTPOST S1-S4 + CRYPTS L1-L5 & MALAKOR) VERIFIED SUCCESSFULLY!")
 		quit(0)

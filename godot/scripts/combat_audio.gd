@@ -55,9 +55,91 @@ const SOUND_PRIORITY := {
 	"gate_locked": 2,
 }
 
+const SFX_BASE := "res://assets/audio/sfx/"
+
+# Curated open-source SFX mappings (Freedoom BSD-3-Clause + Kenney Impact Sounds CC0).
+# Multi-file arrays randomly pick a variation per trigger (avoiding back-to-back repeats).
+const EXTERNAL_SFX := {
+	# Weapons & reloads
+	"shotgun_blast": ["fd_dsdshtgn.wav"],
+	"revolver_shot": ["fd_dspistol.wav"],
+	"machinegun_shot": ["fd_dsshotgn.wav"],
+	"crossbow_twang": ["fd_dsclaw.wav"],
+	"mortar_launch": ["fd_dsrlaunc.wav"],
+	"mortar_explode": ["fd_dsrxplod.wav", "fd_dsbarexp.wav"],
+	"astral_cast": ["fd_dsbfg.wav"],
+	"astral_chain": ["fd_dsplasma.wav"],
+	"mace_swing": ["fd_dsskeswg.wav"],
+	"mace_hit": [
+		"kenney_impact_metal_heavy_000.ogg",
+		"kenney_impact_metal_heavy_001.ogg",
+		"kenney_impact_metal_heavy_002.ogg",
+	],
+	"reload_start": ["fd_dsdbopn.wav"],
+	"reload_done": ["fd_dsdbload.wav", "fd_dssgcock.wav"],
+	# Enemies & bosses
+	"skel_rattle": ["fd_dsskeact.wav"],
+	"brute_roar": ["fd_dskntsit.wav", "fd_dsbrssit.wav"],
+	"hound_snarl": ["fd_dssgtsit.wav", "fd_dsdmact.wav"],
+	"imp_screech": ["fd_dsbgsit1.wav", "fd_dsbgsit2.wav"],
+	"boss_roar": ["fd_dscybsit.wav", "fd_dsbossit.wav"],
+	"enemy_hit": [
+		"kenney_impact_punch_medium_000.ogg",
+		"kenney_impact_punch_medium_001.ogg",
+		"kenney_impact_punch_medium_002.ogg",
+	],
+	"headshot_crunch": [
+		"kenney_impact_mining_000.ogg",
+		"kenney_impact_mining_001.ogg",
+		"kenney_impact_mining_002.ogg",
+	],
+	"enemy_death": ["fd_dsbgdth1.wav", "fd_dskntdth.wav"],
+	"death_explode": ["fd_dsslop.wav"],
+	"death_burn": ["fd_dsflame.wav"],
+	"death_melt": ["fd_dsfirxpl.wav"],
+	"death_shatter": [
+		"kenney_impact_glass_medium_000.ogg",
+		"kenney_impact_glass_medium_001.ogg",
+		"kenney_impact_glass_medium_002.ogg",
+	],
+	# Player, world & UI
+	"player_hurt": ["fd_dsplpain.wav"],
+	"pickup_chime": ["fd_dsitemup.wav"],
+	"key_chime": ["fd_dsgetpow.wav"],
+	"weapon_unlock": ["fd_dswpnup.wav"],
+	"gate_locked": ["fd_dsnoway.wav"],
+	"urn_shatter": [
+		"kenney_impact_glass_heavy_000.ogg",
+		"kenney_impact_glass_heavy_001.ogg",
+		"kenney_impact_glass_heavy_002.ogg",
+	],
+	"spike_trap": [
+		"kenney_impact_metal_medium_000.ogg",
+		"kenney_impact_metal_medium_001.ogg",
+		"kenney_impact_metal_medium_002.ogg",
+	],
+}
+
+# Per-cue mix trim (dB) applied when playing external recordings so levels stay balanced
+const EXTERNAL_GAIN_DB := {
+	"shotgun_blast": -1.5,
+	"machinegun_shot": -3.5,
+	"revolver_shot": -1.0,
+	"astral_cast": -2.0,
+	"mortar_explode": -1.5,
+	"mace_hit": 1.5,
+	"enemy_hit": 1.5,
+	"headshot_crunch": 2.0,
+	"urn_shatter": 1.0,
+}
+
 static var _cached_streams: Dictionary = {}
+static var _cached_external: Dictionary = {}
+static var _external_loaded: bool = false
 
 var _streams: Dictionary = {}
+var _external: Dictionary = {}
+var _last_variant: Dictionary = {}
 var _players_2d: Array[AudioStreamPlayer] = []
 var _players_3d: Array[AudioStreamPlayer3D] = []
 var _prio_2d: PackedInt32Array = PackedInt32Array()
@@ -79,6 +161,9 @@ func _ready() -> void:
 		_cached_streams = _streams
 	else:
 		_streams = _cached_streams
+
+	_ensure_external_loaded()
+	_external = _cached_external
 
 	var sfx_bus := "SFX" if AudioServer.get_bus_index("SFX") != -1 else "Master"
 
@@ -153,8 +238,40 @@ func _alloc_slot_3d(prio: int) -> int:
 	return best_idx
 
 
+static func _ensure_external_loaded() -> void:
+	if _external_loaded:
+		return
+	_external_loaded = true
+	for key in EXTERNAL_SFX.keys():
+		var files: Array = EXTERNAL_SFX[key]
+		var loaded: Array[AudioStream] = []
+		for fname in files:
+			var full_path: String = SFX_BASE + String(fname)
+			if ResourceLoader.exists(full_path):
+				var res := load(full_path) as AudioStream
+				if res != null:
+					loaded.append(res)
+		if not loaded.is_empty():
+			_cached_external[String(key)] = loaded
+
+
+func _pick_stream(sname: String) -> AudioStream:
+	if _external.has(sname):
+		var variants: Array = _external[sname]
+		if variants.size() == 1:
+			return variants[0] as AudioStream
+		if variants.size() > 1:
+			var prev: int = int(_last_variant.get(sname, -1))
+			var idx: int = randi() % variants.size()
+			if idx == prev:
+				idx = (idx + 1) % variants.size()
+			_last_variant[sname] = idx
+			return variants[idx] as AudioStream
+	return _streams.get(sname, null) as AudioStream
+
+
 func play_2d(sname: String, pitch_jitter: float = 0.08, vol_db: float = -3.0) -> void:
-	if _headless or not _streams.has(sname):
+	if _headless or (not _streams.has(sname) and not _external.has(sname)):
 		return
 	var now_ms := Time.get_ticks_msec()
 	if not _check_cooldown(sname, now_ms):
@@ -163,17 +280,21 @@ func play_2d(sname: String, pitch_jitter: float = 0.08, vol_db: float = -3.0) ->
 	var slot := _alloc_slot_2d(prio)
 	if slot < 0:
 		return
+	var stream := _pick_stream(sname)
+	if stream == null:
+		return
+	var trim_db: float = float(EXTERNAL_GAIN_DB.get(sname, 0.0)) if _external.has(sname) else 0.0
 	var p := _players_2d[slot]
 	_prio_2d[slot] = prio
 	_start_2d[slot] = now_ms
-	p.stream = _streams[sname]
+	p.stream = stream
 	p.pitch_scale = randf_range(1.0 - pitch_jitter, 1.0 + pitch_jitter)
-	p.volume_db = minf(vol_db, 0.5)
+	p.volume_db = minf(vol_db + trim_db, 1.0)
 	p.play()
 
 
 func play_3d(sname: String, pos: Vector3, pitch_jitter: float = 0.10, vol_db: float = -1.0) -> void:
-	if _headless or not _streams.has(sname):
+	if _headless or (not _streams.has(sname) and not _external.has(sname)):
 		return
 	# Cull distant off-screen 3D sounds beyond attenuation range so they don't steal voices
 	var vp := get_viewport()
@@ -188,13 +309,17 @@ func play_3d(sname: String, pos: Vector3, pitch_jitter: float = 0.10, vol_db: fl
 	var slot := _alloc_slot_3d(prio)
 	if slot < 0:
 		return
+	var stream := _pick_stream(sname)
+	if stream == null:
+		return
+	var trim_db: float = float(EXTERNAL_GAIN_DB.get(sname, 0.0)) if _external.has(sname) else 0.0
 	var p := _players_3d[slot]
 	_prio_3d[slot] = prio
 	_start_3d[slot] = now_ms
 	p.global_position = pos
-	p.stream = _streams[sname]
+	p.stream = stream
 	p.pitch_scale = randf_range(1.0 - pitch_jitter, 1.0 + pitch_jitter)
-	p.volume_db = minf(vol_db, 1.0)
+	p.volume_db = minf(vol_db + trim_db, 1.5)
 	p.play()
 
 

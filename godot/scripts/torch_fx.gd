@@ -43,6 +43,9 @@ func _ready() -> void:
 	_light.shadow_enabled = cast_shadows
 	_light.shadow_bias = 0.06
 	_light.shadow_blur = 1.8
+	_light.distance_fade_enabled = true
+	_light.distance_fade_begin = 28.0
+	_light.distance_fade_length = 10.0
 	_light.position = Vector3(0.0, 0.16 * flame_scale, 0.0)
 	add_child(_light)
 
@@ -87,6 +90,7 @@ func _ready() -> void:
 	flame_mat.emission_energy_multiplier = 2.6
 	flame_mesh.material = flame_mat
 	flame_p.draw_pass_1 = flame_mesh
+	flame_p.visibility_range_end = 36.0
 	add_child(flame_p)
 
 	# 2. Rising hot ember sparks
@@ -120,6 +124,7 @@ func _ready() -> void:
 	ember_mat.albedo_texture = _shared_tex
 	ember_mesh.material = ember_mat
 	ember_p.draw_pass_1 = ember_mesh
+	ember_p.visibility_range_end = 30.0
 	add_child(ember_p)
 
 

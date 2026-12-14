@@ -1496,58 +1496,87 @@ def build_weapon_mortar():
 
 def build_weapon_revolver():
     clear_scene()
-    m_wood = make_mat("WalnutStock", (0.28, 0.16, 0.09), 0.0, 0.62)
-    m_steel = make_mat("BluedSteel", (0.20, 0.22, 0.27), 0.92, 0.30)
-    m_brass = make_mat("AgedBrass", (0.78, 0.58, 0.22), 0.92, 0.26)
-    m_leather = make_mat("LeatherGrip", (0.20, 0.12, 0.08), 0.0, 0.80)
-    m_ember = make_mat("EmberSight", (1.0, 0.48, 0.12), 0.0, 0.15, emission=(1.0, 0.45, 0.10), emission_str=4.2)
+    m_wood = make_mat("WalnutStock", (0.34, 0.20, 0.11), 0.0, 0.58)
+    m_steel = make_mat("BluedSteel", (0.28, 0.31, 0.38), 0.85, 0.28)
+    m_brass = make_mat("AgedBrass", (0.85, 0.64, 0.24), 0.90, 0.24)
+    m_leather = make_mat("LeatherGrip", (0.24, 0.15, 0.10), 0.0, 0.78)
+    m_ember = make_mat("EmberSight", (1.0, 0.48, 0.12), 0.0, 0.15, emission=(1.0, 0.45, 0.10), emission_str=4.5)
 
     root = make_pivot("WeaponRoot")
 
-    # Walnut pistol grip
+    # Sculpted walnut pistol grip (crisp beveled panels)
     bm_w = bmesh.new()
-    add_box(bm_w, (0.0, -0.095, -0.105), (0.044, 0.068, 0.165), rot_euler=(0.34, 0.0, 0.0), bevel=0.012)
-    add_box(bm_w, (0.0, -0.115, -0.175), (0.048, 0.078, 0.032), rot_euler=(0.24, 0.0, 0.0), bevel=0.008)
-    bm_to_obj("WalnutGrip", bm_w, m_wood, parent=root)
+    add_box(bm_w, (0.0, -0.072, -0.088), (0.036, 0.056, 0.148), rot_euler=(0.30, 0.0, 0.0), bevel=0.008)
+    add_box(bm_w, (0.0, -0.094, -0.156), (0.042, 0.068, 0.026), rot_euler=(0.24, 0.0, 0.0), bevel=0.005)
+    bm_to_obj("WalnutGrip", bm_w, m_wood, parent=root, smooth=False)
 
-    # Blued steel frame, octagonal barrel, fluted 6-chamber cylinder, ejector rod & right gauntlet
+    # Machined blued-steel frame, octagonal barrel, fluted 6-round cylinder & ejector rod
     bm_s = bmesh.new()
-    bm_l = bmesh.new()
-    # Frame & top strap
-    add_box(bm_s, (0.0, 0.04, 0.008), (0.048, 0.18, 0.062), bevel=0.008)
-    add_box(bm_s, (0.0, 0.055, 0.058), (0.034, 0.16, 0.020), bevel=0.004)
-    # Octagonal heavy barrel + underlug
-    add_tapered_cyl(bm_s, (0.0, 0.11, 0.034), (0.0, 0.46, 0.034), 0.022, 0.019, 8)
-    add_box(bm_s, (0.0, 0.26, 0.006), (0.022, 0.27, 0.026), bevel=0.005)
-    # Top ventilated rib
-    add_box(bm_s, (0.0, 0.28, 0.056), (0.014, 0.33, 0.012), bevel=0.002)
-    # Ejector rod
-    add_tapered_cyl(bm_s, (0.018, 0.12, 0.005), (0.018, 0.34, 0.005), 0.007, 0.007, 8)
-    # Fluted 6-round cylinder
-    add_tapered_cyl(bm_s, (0.0, -0.005, 0.016), (0.0, 0.095, 0.016), 0.044, 0.044, 18)
+    # Lower frame & recoil shield behind cylinder
+    add_box(bm_s, (0.0, 0.032, -0.012), (0.034, 0.155, 0.036), bevel=0.004)
+    add_box(bm_s, (0.0, -0.024, 0.020), (0.048, 0.028, 0.066), bevel=0.006)
+    # Forward crane / barrel mount
+    add_box(bm_s, (0.0, 0.104, 0.020), (0.038, 0.034, 0.064), bevel=0.005)
+    # Top strap + notched rear sight ears
+    add_box(bm_s, (0.0, 0.040, 0.062), (0.028, 0.156, 0.014), bevel=0.002)
+    add_box(bm_s, (-0.011, -0.026, 0.073), (0.007, 0.018, 0.012), bevel=0.001)
+    add_box(bm_s, (0.011, -0.026, 0.073), (0.007, 0.018, 0.012), bevel=0.001)
+    # Heavy octagonal barrel + full underlug + ventilated top rib
+    add_tapered_cyl(bm_s, (0.0, 0.115, 0.038), (0.0, 0.455, 0.038), 0.021, 0.019, 8)
+    add_box(bm_s, (0.0, 0.275, 0.010), (0.020, 0.305, 0.026), bevel=0.003)
+    add_box(bm_s, (0.0, 0.280, 0.060), (0.013, 0.335, 0.010), bevel=0.001)
+    # Side ejector rod housing
+    add_tapered_cyl(bm_s, (0.017, 0.120, 0.010), (0.017, 0.335, 0.010), 0.006, 0.006, 8)
+    # 6-chamber fluted cylinder (distinctly wider than frame, crisp facets)
+    add_tapered_cyl(bm_s, (0.0, -0.006, 0.020), (0.0, 0.088, 0.020), 0.038, 0.038, 12)
     for i in range(6):
-        ang = (i / 6.0) * math.tau
-        cx = math.cos(ang) * 0.036
-        cz = 0.016 + math.sin(ang) * 0.036
-        add_tapered_cyl(bm_s, (cx, 0.004, cz), (cx, 0.088, cz), 0.012, 0.012, 8)
-    # Armored right gauntlet gripping the revolver
-    add_armored_gauntlet(bm_s, bm_l, (0.012, -0.095, -0.095), rot_euler=(0.25, 0.0, 0.0), side=1.0)
-    bm_to_obj("RevolverFrameAndGauntlet", bm_s, m_steel, parent=root)
-    bm_to_obj("Gloves", bm_l, m_leather, parent=root)
+        ang = (i / 6.0) * math.tau + (math.pi / 6.0)
+        cx = math.cos(ang) * 0.028
+        cz = 0.020 + math.sin(ang) * 0.028
+        add_tapered_cyl(bm_s, (cx, -0.004, cz), (cx, 0.086, cz), 0.014, 0.014, 8)
+    bm_to_obj("RevolverFrame", bm_s, m_steel, parent=root, smooth=False)
 
-    # Aged brass hammer, trigger guard, cylinder pin & barrel bands
+    # Compact gloved pistol hand + slim wrist cuff (stays clear of camera near plane)
+    bm_l = bmesh.new()
+    bm_g = bmesh.new()
+    # Leather glove palm & wrapped fingers around walnut grip
+    add_box(bm_l, (0.014, -0.076, -0.072), (0.056, 0.068, 0.054), rot_euler=(0.24, 0.0, 0.0), bevel=0.010)
+    for i in range(3):
+        fz = -0.054 - i * 0.021
+        add_box(bm_l, (-0.016, -0.052 - i * 0.006, fz), (0.024, 0.022, 0.018), bevel=0.004)
+    # Thumb resting alongside the recoil shield
+    add_box(bm_l, (-0.020, -0.050, -0.012), (0.022, 0.048, 0.022), rot_euler=(0.15, 0.0, -0.18), bevel=0.005)
+    # Slim armored wrist plate & compact cuff ending at y = -0.24 (well ahead of near clip)
+    add_tapered_cyl(bm_g, (0.036, -0.235, -0.125), (0.016, -0.102, -0.080), 0.038, 0.034, 10)
+    add_box(bm_g, (0.024, -0.115, -0.048), (0.050, 0.062, 0.014), rot_euler=(0.24, 0.0, 0.0), bevel=0.004)
+    bm_to_obj("Gloves", bm_l, m_leather, parent=root, smooth=True)
+    bm_to_obj("WristBracer", bm_g, m_steel, parent=root, smooth=False)
+
+    # Aged brass hammer, trigger guard, trigger, muzzle band, grip cap & 6 visible cartridge rims
     bm_b = bmesh.new()
-    add_box(bm_b, (0.0, -0.042, 0.058), (0.016, 0.034, 0.048), rot_euler=(-0.48, 0.0, 0.0), bevel=0.003)
-    add_box(bm_b, (0.0, -0.005, -0.048), (0.022, 0.085, 0.012), bevel=0.003)
-    add_box(bm_b, (0.0, 0.036, -0.026), (0.018, 0.012, 0.048), bevel=0.003)
-    add_tapered_cyl(bm_b, (0.0, 0.42, 0.034), (0.0, 0.45, 0.034), 0.025, 0.024, 10)
-    add_tapered_cyl(bm_b, (0.0, 0.095, 0.016), (0.0, 0.115, 0.016), 0.014, 0.014, 8)
-    bm_to_obj("BrassTrim", bm_b, m_brass, parent=root)
+    # Spurred hammer angled back behind top strap
+    add_box(bm_b, (0.0, -0.044, 0.062), (0.012, 0.032, 0.042), rot_euler=(-0.56, 0.0, 0.0), bevel=0.002)
+    add_box(bm_b, (0.0, -0.058, 0.078), (0.016, 0.020, 0.010), rot_euler=(-0.30, 0.0, 0.0), bevel=0.002)
+    # Trigger guard & trigger
+    add_box(bm_b, (0.0, -0.002, -0.052), (0.018, 0.074, 0.009), bevel=0.002)
+    add_box(bm_b, (0.0, 0.032, -0.030), (0.016, 0.010, 0.044), bevel=0.002)
+    add_box(bm_b, (0.0, -0.006, -0.032), (0.008, 0.010, 0.030), rot_euler=(0.28, 0.0, 0.0), bevel=0.001)
+    # Brass muzzle collar, front cylinder pin & grip buttcap
+    add_tapered_cyl(bm_b, (0.0, 0.422, 0.038), (0.0, 0.450, 0.038), 0.024, 0.023, 8)
+    add_tapered_cyl(bm_b, (0.0, 0.088, 0.020), (0.0, 0.112, 0.020), 0.011, 0.011, 8)
+    add_box(bm_b, (0.0, -0.098, -0.168), (0.044, 0.070, 0.010), rot_euler=(0.24, 0.0, 0.0), bevel=0.002)
+    # 6 brass cartridge rims visible on rear face of cylinder
+    for i in range(6):
+        ang = (i / 6.0) * math.tau + (math.pi / 6.0)
+        cx = math.cos(ang) * 0.027
+        cz = 0.020 + math.sin(ang) * 0.027
+        add_tapered_cyl(bm_b, (cx, -0.011, cz), (cx, -0.004, cz), 0.009, 0.009, 8)
+    bm_to_obj("BrassTrim", bm_b, m_brass, parent=root, smooth=False)
 
-    # Glowing ember iron sight
+    # Glowing ember front blade sight
     bm_e = bmesh.new()
-    add_box(bm_e, (0.0, 0.435, 0.070), (0.008, 0.022, 0.018), bevel=0.002)
-    bm_to_obj("EmberSight", bm_e, m_ember, parent=root)
+    add_box(bm_e, (0.0, 0.436, 0.073), (0.006, 0.022, 0.018), bevel=0.001)
+    bm_to_obj("EmberSight", bm_e, m_ember, parent=root, smooth=False)
 
     export_glb_hierarchical(os.path.join(WEAPON_DIR, "weapon_revolver.glb"))
 
@@ -1763,7 +1792,10 @@ def build_pickups():
 
 if __name__ == "__main__":
     import sys
-    if "--only-new-weapons" in sys.argv:
+    if "--only-revolver" in sys.argv:
+        build_weapon_revolver()
+        print("Revolver .glb exported successfully!")
+    elif "--only-new-weapons" in sys.argv:
         build_weapon_revolver()
         build_weapon_machinegun()
         build_weapon_astral_staff()

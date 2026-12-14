@@ -19,6 +19,8 @@ buses/channel_disable_threshold_db=-60.0
 
 window/size/viewport_width=1280
 window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
 window/vsync/vsync_mode=1
 
 [input]

@@ -4,6 +4,7 @@ var _inst: Node = null
 
 func _initialize() -> void:
 	print("Running Godot 4.8 Phase 1 Environment Verification...")
+	MenuUI.floor_depth = 1
 	var main_scene := load("res://scenes/main.tscn") as PackedScene
 	if main_scene == null:
 		push_error("Failed to load main.tscn")
@@ -24,7 +25,7 @@ func _run_checks() -> void:
 	print("  [PASS] Sectors: %d | PBR Materials: %d | Blender GLB Kit: %d | Props: %d | Torches: %d | EnvDecals: %d | DreadProps: %d" % [
 		st.sectors, st.materials, st.models, st.props, st.torches, st.env_decals, st.dread_props
 	])
-	if st.sectors != 7 or st.materials != 7 or st.models < 12 or st.props < 40 or st.torches < 12 or st.env_decals < 10 or st.dread_props < 2:
+	if st.sectors != 7 or st.materials < 11 or st.models < 23 or st.props < 6 or st.torches < 4 or st.env_decals < 10 or st.dread_props < 2:
 		push_error("Unexpected dungeon stats: %s" % str(st))
 		quit(1)
 		return

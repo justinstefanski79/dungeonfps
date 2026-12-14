@@ -121,13 +121,16 @@ func _ready() -> void:
 	camera = Camera3D.new()
 	camera.position = Vector3(0.0, 1.62, 0.0)
 	camera.fov = 74.0
-	camera.near = 0.06
+	camera.near = 0.03
 	camera.far = 120.0
 	add_child(camera)
 
 	unlocked_weapons = MenuUI.unlocked_weapons.duplicate()
 	unlocked_weapons[WeaponId.MACE] = true
-	unlocked_weapons[WeaponId.REVOLVER] = true
+	if MenuUI.floor_depth >= -2:
+		unlocked_weapons[WeaponId.REVOLVER] = true
+	if not bool(unlocked_weapons.get(active_weapon, false)):
+		active_weapon = WeaponId.MACE
 	for wid in range(1, WEAPON_COUNT):
 		if bool(unlocked_weapons.get(wid, false)) and int(ammo.get(wid, 0)) <= 0:
 			ammo[wid] = WEAPON_UNLOCK_RESERVE[wid]

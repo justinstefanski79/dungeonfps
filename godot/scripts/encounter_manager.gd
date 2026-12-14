@@ -40,8 +40,9 @@ func populate_dungeon() -> void:
 		if int(bi.arch) == EnemyBase.Archetype.STONE_BRUTE:
 			boss_enemy.scale = Vector3.ONE * 1.32
 
-	# Spawn Iron Key, standard pickups & discoverable weapon pedestals
-	iron_key_pickup = _spawn_pickup(PickupItem.Kind.IRON_KEY, dungeon.key_pos)
+	# Spawn Iron Key (if present), standard pickups & discoverable weapon pedestals
+	if dungeon.key_pos != Vector3.ZERO:
+		iron_key_pickup = _spawn_pickup(PickupItem.Kind.IRON_KEY, dungeon.key_pos)
 	for pk in dungeon.pickup_spawns:
 		_spawn_pickup(int(pk[0]), pk[1])
 	for wp in dungeon.weapon_spawns:

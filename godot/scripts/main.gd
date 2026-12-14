@@ -12,10 +12,38 @@ var hud: CombatHUD
 var menu: MenuUI
 
 var _last_sector: String = ""
+var _shown_facility_log: bool = false
+var _editor_active: bool = false
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	if MenuUI.launch_editor_on_load:
+		_editor_active = true
+		get_tree().paused = false
+		var ed := LevelEditor.new()
+		ed.setup_initial_map(MenuUI.custom_level_data, MenuUI.custom_level_name)
+		ed.test_play_requested.connect(func(mdata: Dictionary, mname: String):
+			MenuUI.custom_level_data = mdata
+			MenuUI.custom_level_name = mname
+			MenuUI.return_to_editor = true
+			MenuUI.launch_editor_on_load = false
+			MenuUI.has_started_once = true
+			get_tree().paused = false
+			get_tree().reload_current_scene()
+		)
+		ed.exit_to_menu_requested.connect(func():
+			MenuUI.launch_editor_on_load = false
+			MenuUI.return_to_editor = false
+			MenuUI.custom_level_data = {}
+			MenuUI.custom_level_name = ""
+			MenuUI.has_started_once = false
+			get_tree().paused = false
+			get_tree().reload_current_scene()
+		)
+		add_child(ed)
+		return
+
 	_setup_world_environment()
 
 	audio = AmbientAudio.new()
@@ -29,7 +57,10 @@ func _ready() -> void:
 
 	dungeon = DungeonBuilder.new()
 	add_child(dungeon)
-	dungeon.build_dungeon(MenuUI.floor_depth)
+	if not MenuUI.custom_level_data.is_empty():
+		dungeon.build_from_dict(MenuUI.custom_level_data, false)
+	else:
+		dungeon.build_dungeon(MenuUI.floor_depth)
 
 	player = PlayerExplorer.new()
 	player.position = dungeon.player_start
@@ -68,8 +99,26 @@ func _ready() -> void:
 	menu = MenuUI.new()
 	menu.restart_requested.connect(func(): get_tree().reload_current_scene())
 	menu.level_selected.connect(func(lvl: int):
+		MenuUI.custom_level_data = {}
+		MenuUI.custom_level_name = ""
+		MenuUI.return_to_editor = false
 		MenuUI.has_started_once = true
 		MenuUI.sync_weapons_for_level(lvl)
+		get_tree().paused = false
+		get_tree().reload_current_scene()
+	)
+	menu.custom_level_selected.connect(func(fname: String):
+		var loaded := LevelStorage.load_level(fname)
+		if not loaded.is_empty():
+			MenuUI.custom_level_data = loaded
+			MenuUI.custom_level_name = fname
+			MenuUI.return_to_editor = false
+			MenuUI.has_started_once = true
+			get_tree().paused = false
+			get_tree().reload_current_scene()
+	)
+	menu.editor_requested.connect(func():
+		MenuUI.launch_editor_on_load = true
 		get_tree().paused = false
 		get_tree().reload_current_scene()
 	)
@@ -92,12 +141,61 @@ func _ready() -> void:
 	encounter.populate_dungeon()
 	hazards.populate()
 	hud.refresh_stats()
-	hud.show_banner("LEVEL %d / 5 — %s" % [MenuUI.floor_depth, dungeon.get_level_title().to_upper()], 3.4)
+	var meta := DungeonBuilder.get_level_meta(MenuUI.floor_depth)
+	if not MenuUI.custom_level_data.is_empty():
+		var hint_s := "  (F5: Return to Editor)" if MenuUI.return_to_editor else ""
+		hud.show_banner("CUSTOM LEVEL — %s%s" % [dungeon.get_level_title().to_upper(), hint_s], 3.4)
+	elif dungeon.is_facility_theme():
+		hud.show_banner("%s — %s" % [String(meta.episode), dungeon.get_level_title().to_upper()], 3.6)
+	else:
+		hud.show_banner("LEVEL %d / 5 — %s" % [MenuUI.floor_depth, dungeon.get_level_title().to_upper()], 3.4)
 
 
 func _setup_world_environment() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
+	var is_fac := (String(MenuUI.custom_level_data.get("theme", "dungeon")) == "facility") if not MenuUI.custom_level_data.is_empty() else DungeonBuilder.is_level_facility(MenuUI.floor_depth)
+	if is_fac:
+		# Crisp above-ground overcast daylight sky + directional sun for surface facility levels
+		var sky_mat := ProceduralSkyMaterial.new()
+		sky_mat.sky_top_color = Color(0.28, 0.36, 0.48)
+		sky_mat.sky_horizon_color = Color(0.62, 0.67, 0.72)
+		sky_mat.ground_bottom_color = Color(0.18, 0.20, 0.22)
+		sky_mat.ground_horizon_color = Color(0.52, 0.56, 0.60)
+		sky_mat.sun_angle_max = 18.0
+		var sky := Sky.new()
+		sky.sky_material = sky_mat
+		env.background_mode = Environment.BG_SKY
+		env.sky = sky
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.76, 0.80, 0.86)
+		env.ambient_light_energy = 0.92
+		env.tonemap_mode = Environment.TONE_MAPPER_ACES
+		env.tonemap_exposure = 1.06
+		env.ssao_enabled = true
+		env.ssao_radius = 1.0
+		env.ssao_intensity = 1.10
+		env.glow_enabled = true
+		env.glow_intensity = 0.48
+		env.glow_strength = 0.72
+		env.glow_bloom = 0.12
+		env.glow_hdr_threshold = 1.15
+		env.volumetric_fog_enabled = true
+		env.volumetric_fog_density = 0.0025
+		env.volumetric_fog_albedo = Color(0.72, 0.76, 0.82)
+		env.volumetric_fog_emission = Color(0.02, 0.024, 0.030)
+		env.volumetric_fog_length = 72.0
+		we.environment = env
+		add_child(we)
+
+		var sun := DirectionalLight3D.new()
+		sun.light_color = Color(0.98, 0.96, 0.92)
+		sun.light_energy = 1.45
+		sun.shadow_enabled = true
+		sun.rotation_degrees = Vector3(-52.0, -32.0, 0.0)
+		add_child(sun)
+		return
+
 	env.background_mode = Environment.BG_COLOR
 	# Distinct per-level atmospheric color grading (Levels 1-5)
 	var bg_pal := [
@@ -160,9 +258,17 @@ func _setup_world_environment() -> void:
 
 func _on_interact(p_pos: Vector3) -> void:
 	var res := dungeon.try_interact(p_pos, player.has_iron_key or player.god_mode)
+	if res == "EXIT_SWITCH_ACTIVATED":
+		if combat_audio:
+			combat_audio.play_2d("key_chime", 0.02, 0.0)
+		player.victory = true
+		if DisplayServer.get_name() != "headless":
+			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		_on_victory()
+		return
 	if not res.is_empty():
 		hud.show_banner(res, 2.8)
-		if res.contains("LOCKED"):
+		if res.contains("LOCKED") or res.contains("SEALED"):
 			if combat_audio:
 				combat_audio.play_2d("gate_locked", 0.06, -2.0)
 		elif audio:
@@ -178,7 +284,14 @@ func _on_victory() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _editor_active or player == null:
+		return
 	if event is InputEventKey and event.pressed:
+		if event.keycode == KEY_F5 and MenuUI.return_to_editor:
+			MenuUI.launch_editor_on_load = true
+			get_tree().paused = false
+			get_tree().reload_current_scene()
+			return
 		if event.keycode == KEY_ESCAPE and not player.is_dead and not player.victory:
 			if menu.is_menu_open:
 				menu.close_menu()
@@ -194,19 +307,22 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_tree().reload_current_scene()
 		elif event.keycode == KEY_R and (player.is_dead or player.victory):
 			if player.victory:
-				MenuUI.floor_depth = 1
+				MenuUI.floor_depth = MenuUI.MIN_LEVEL
 				MenuUI.reset_campaign_weapons()
 			get_tree().reload_current_scene()
 
 
 func _process(_delta: float) -> void:
-	if get_tree().paused:
+	if _editor_active or player == null or get_tree().paused:
 		return
 	var sec := dungeon.get_sector_name_at(player.global_position)
 	if sec != _last_sector:
 		_last_sector = sec
 		hud.set_sector_name(sec)
-		if hud._banner_timer <= 0.0:
+		if dungeon.is_facility_theme() and sec == "Security Checkpoint" and not _shown_facility_log:
+			_shown_facility_log = true
+			hud.show_banner("SECURITY LOG: CONTAINMENT FAILURE IN SUB-LEVEL B — ARM YOURSELF & REACH THE LIFT", 4.2)
+		elif hud._banner_timer <= 0.0:
 			hud.show_banner(sec.to_upper(), 2.0)
 
 	# Adaptive combat & Pit Fiend boss music intensity

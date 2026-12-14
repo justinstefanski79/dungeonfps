@@ -13,7 +13,7 @@ const WEAPON_PATHS := [
 
 const WEAPON_REST_POS := [
 	Vector3(0.32, -0.34, -0.46),
-	Vector3(0.24, -0.22, -0.44),
+	Vector3(0.23, -0.22, -0.50),
 	Vector3(0.24, -0.25, -0.48),
 	Vector3(0.22, -0.24, -0.50),
 	Vector3(0.26, -0.27, -0.48),
@@ -23,7 +23,7 @@ const WEAPON_REST_POS := [
 
 const WEAPON_REST_ROT := [
 	Vector3(-0.18, -0.22, 0.16),
-	Vector3(0.02, 0.04, 0.0),
+	Vector3(0.02, 0.06, -0.02),
 	Vector3(0.0, 0.03, 0.0),
 	Vector3(0.0, 0.02, 0.0),
 	Vector3(0.04, 0.03, 0.0),
@@ -86,8 +86,8 @@ func _make_wpn_pbr(folder: String, tint: Color, uv_s: float, nrm_s: float, met: 
 	sm.set_shader_parameter("normal_strength", nrm_s)
 	sm.set_shader_parameter("metallic_val", met)
 	sm.set_shader_parameter("roughness_scale", rgh_s)
-	sm.set_shader_parameter("rim_color", Color(0.55, 0.50, 0.45))
-	sm.set_shader_parameter("rim_strength", 0.25)
+	sm.set_shader_parameter("rim_color", Color(0.65, 0.60, 0.54))
+	sm.set_shader_parameter("rim_strength", 0.36)
 	return sm
 
 
@@ -98,15 +98,15 @@ func _apply_weapon_pbr_recursive(node: Node) -> void:
 		var sm: ShaderMaterial = null
 		match mname:
 			"ForgedIron", "BluedSteel", "DarkSteel":
-				sm = _make_wpn_pbr("tarnished_iron", Color(0.95, 0.98, 1.05), 4.5, 1.25, 0.90, 0.72)
+				sm = _make_wpn_pbr("tarnished_iron", Color(1.18, 1.24, 1.35), 4.5, 1.15, 0.78, 0.62)
 			"AgedBrass", "DarkBronze":
-				sm = _make_wpn_pbr("tarnished_iron", Color(1.35, 1.02, 0.48), 4.2, 1.15, 0.92, 0.62)
+				sm = _make_wpn_pbr("tarnished_iron", Color(1.50, 1.16, 0.56), 4.2, 1.05, 0.86, 0.54)
 			"WalnutStock", "EbonyStock":
-				sm = _make_wpn_pbr("aged_bone", Color(0.45, 0.28, 0.16), 3.8, 1.15, 0.0, 0.80)
+				sm = _make_wpn_pbr("aged_bone", Color(0.62, 0.38, 0.22), 3.8, 1.05, 0.0, 0.74)
 			"LeatherGrip":
-				sm = _make_wpn_pbr("tattered_cloth", Color(0.75, 0.48, 0.34), 5.5, 1.35, 0.0, 0.96)
+				sm = _make_wpn_pbr("tattered_cloth", Color(0.82, 0.54, 0.38), 5.5, 1.20, 0.0, 0.90)
 			"ObsidianBody":
-				sm = _make_wpn_pbr("obsidian_plate", Color(1.08, 1.02, 1.22), 3.6, 1.45, 0.78, 0.68)
+				sm = _make_wpn_pbr("obsidian_plate", Color(1.15, 1.08, 1.28), 3.6, 1.35, 0.76, 0.64)
 		if sm != null:
 			node.material_override = sm
 	for c in node.get_children():

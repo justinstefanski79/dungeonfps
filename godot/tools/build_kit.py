@@ -768,10 +768,466 @@ def build_skull_pile_brazier():
     export_glb("skull_pile_brazier.glb")
 
 
+# =============================================================================
+# 13. FACILITY CONSOLE DESK (1.55m wide, 1.32m tall)
+# =============================================================================
+def build_facility_console():
+    clear_scene()
+    steel_mat = make_material("ConsoleSteel", (0.26, 0.29, 0.33), 0.72, 0.42)
+    dark_mat = make_material("ConsoleTrim", (0.12, 0.14, 0.16), 0.55, 0.50)
+    screen_cyan = make_material("ConsoleScreenCyan", (0.14, 0.78, 0.92), 0.0, 0.18, emission=(0.18, 0.85, 1.0))
+    screen_amber = make_material("ConsoleScreenAmber", (0.95, 0.62, 0.14), 0.0, 0.18, emission=(1.0, 0.68, 0.18))
+
+    bm_s = bmesh.new()
+    # Base legs and main desk chassis
+    add_beveled_box(bm_s, (1.50, 0.72, 0.10), center=(0, 0, 0.05), bevel=0.015, segs=1)
+    add_beveled_box(bm_s, (0.16, 0.64, 0.78), center=(-0.62, 0, 0.44), bevel=0.015, segs=1)
+    add_beveled_box(bm_s, (0.16, 0.64, 0.78), center=(0.62, 0, 0.44), bevel=0.015, segs=1)
+    add_beveled_box(bm_s, (1.10, 0.46, 0.66), center=(0, -0.06, 0.44), bevel=0.015, segs=1)
+    # Desk worktop & angled monitor housing
+    add_beveled_box(bm_s, (1.56, 0.78, 0.08), center=(0, 0.02, 0.86), bevel=0.015, segs=1)
+    add_beveled_box(bm_s, (1.46, 0.34, 0.44), center=(0, -0.18, 1.10), bevel=0.02, segs=1)
+    create_obj_from_bm("ConsoleBody", bm_s, steel_mat, uv_scale=1.0, smooth=False)
+
+    # Keyboard deck & monitor bezels
+    bm_d = bmesh.new()
+    add_beveled_box(bm_d, (0.92, 0.26, 0.05), center=(0, 0.16, 0.92), bevel=0.01, segs=1)
+    add_beveled_box(bm_d, (0.64, 0.06, 0.34), center=(-0.35, 0.01, 1.12), bevel=0.01, segs=1)
+    add_beveled_box(bm_d, (0.64, 0.06, 0.34), center=(0.35, 0.01, 1.12), bevel=0.01, segs=1)
+    create_obj_from_bm("ConsoleTrim", bm_d, dark_mat, uv_scale=1.2, smooth=False)
+
+    # Left cyan telemetry display
+    bm_c = bmesh.new()
+    add_beveled_box(bm_c, (0.56, 0.03, 0.26), center=(-0.35, 0.035, 1.12), bevel=0.004, segs=1)
+    create_obj_from_bm("ScreenLeft", bm_c, screen_cyan, uv_scale=1.0, smooth=False)
+
+    # Right amber alert display
+    bm_a = bmesh.new()
+    add_beveled_box(bm_a, (0.56, 0.03, 0.26), center=(0.35, 0.035, 1.12), bevel=0.004, segs=1)
+    create_obj_from_bm("ScreenRight", bm_a, screen_amber, uv_scale=1.0, smooth=False)
+    export_glb("facility_console.glb")
+
+
+# =============================================================================
+# 14. MILITARY SUPPLY CRATE (1.15m x 0.85m x 0.78m)
+# =============================================================================
+def build_supply_crate():
+    clear_scene()
+    olive_mat = make_material("CrateOlive", (0.24, 0.29, 0.21), 0.12, 0.68)
+    steel_mat = make_material("CrateSteel", (0.20, 0.22, 0.24), 0.78, 0.42)
+    stripe_mat = make_material("CrateStripe", (0.82, 0.64, 0.14), 0.05, 0.55)
+
+    bm_o = bmesh.new()
+    add_beveled_box(bm_o, (1.10, 0.80, 0.64), center=(0, 0, 0.34), bevel=0.02, segs=1)
+    add_beveled_box(bm_o, (1.14, 0.84, 0.14), center=(0, 0, 0.71), bevel=0.02, segs=1)
+    create_obj_from_bm("CrateBody", bm_o, olive_mat, uv_scale=1.0, smooth=False)
+
+    bm_s = bmesh.new()
+    # Corner bumpers & reinforcement bands
+    for sx in (-0.54, 0.54):
+        for sy in (-0.39, 0.39):
+            add_beveled_box(bm_s, (0.09, 0.09, 0.78), center=(sx, sy, 0.39), bevel=0.01, segs=1)
+    for sx in (-0.28, 0.28):
+        add_beveled_box(bm_s, (0.06, 0.85, 0.08), center=(sx, 0, 0.64), bevel=0.006, segs=1)
+        add_beveled_box(bm_s, (0.08, 0.05, 0.14), center=(sx, 0.42, 0.60), bevel=0.006, segs=1)
+    create_obj_from_bm("CrateSteel", bm_s, steel_mat, uv_scale=1.5, smooth=False)
+
+    bm_y = bmesh.new()
+    add_beveled_box(bm_y, (0.52, 0.82, 0.06), center=(0, 0, 0.46), bevel=0.004, segs=1)
+    create_obj_from_bm("CrateStripe", bm_y, stripe_mat, uv_scale=1.0, smooth=False)
+    export_glb("supply_crate.glb")
+
+
+# =============================================================================
+# 15. RESEARCH SERVER / CONTAINMENT RACK (0.95m x 0.75m x 2.25m)
+# =============================================================================
+def build_server_rack():
+    clear_scene()
+    frame_mat = make_material("RackFrame", (0.18, 0.20, 0.23), 0.78, 0.38)
+    blade_mat = make_material("RackBlade", (0.10, 0.11, 0.13), 0.55, 0.52)
+    led_cyan = make_material("RackLedCyan", (0.18, 0.90, 0.72), 0.0, 0.20, emission=(0.20, 1.0, 0.78))
+    led_amber = make_material("RackLedAmber", (1.0, 0.52, 0.10), 0.0, 0.20, emission=(1.0, 0.55, 0.12))
+
+    bm_f = bmesh.new()
+    add_beveled_box(bm_f, (0.94, 0.72, 2.22), center=(0, 0, 1.11), bevel=0.02, segs=1)
+    create_obj_from_bm("RackChassis", bm_f, frame_mat, uv_scale=1.0, smooth=False)
+
+    bm_b = bmesh.new()
+    for i in range(6):
+        z = 0.32 + i * 0.32
+        add_beveled_box(bm_b, (0.80, 0.05, 0.24), center=(0, 0.355, z), bevel=0.006, segs=1)
+    create_obj_from_bm("RackBlades", bm_b, blade_mat, uv_scale=1.4, smooth=False)
+
+    bm_c = bmesh.new()
+    bm_a = bmesh.new()
+    for i in range(6):
+        z = 0.32 + i * 0.32
+        add_beveled_box(bm_c, (0.16, 0.02, 0.03), center=(-0.24, 0.382, z + 0.04), bevel=0.002, segs=1)
+        if i % 2 == 1:
+            add_beveled_box(bm_a, (0.08, 0.02, 0.03), center=(0.26, 0.382, z + 0.04), bevel=0.002, segs=1)
+        else:
+            add_beveled_box(bm_c, (0.08, 0.02, 0.03), center=(0.26, 0.382, z + 0.04), bevel=0.002, segs=1)
+    create_obj_from_bm("RackLedsCyan", bm_c, led_cyan, uv_scale=1.0, smooth=False)
+    create_obj_from_bm("RackLedsAmber", bm_a, led_amber, uv_scale=1.0, smooth=False)
+    export_glb("server_rack.glb")
+
+
+# =============================================================================
+# 16. CEILING FLUORESCENT LIGHT FIXTURE (1.85m long, mounted at z=0)
+# =============================================================================
+def build_fluorescent_fixture():
+    clear_scene()
+    housing_mat = make_material("LightHousing", (0.72, 0.74, 0.78), 0.55, 0.36)
+    tube_mat = make_material("LightTube", (0.96, 0.98, 1.0), 0.0, 0.12, emission=(0.95, 0.98, 1.0))
+
+    bm_h = bmesh.new()
+    add_beveled_box(bm_h, (1.84, 0.36, 0.08), center=(0, 0, -0.04), bevel=0.01, segs=1)
+    add_beveled_box(bm_h, (0.08, 0.38, 0.14), center=(-0.88, 0, -0.07), bevel=0.008, segs=1)
+    add_beveled_box(bm_h, (0.08, 0.38, 0.14), center=(0.88, 0, -0.07), bevel=0.008, segs=1)
+    create_obj_from_bm("FixtureHousing", bm_h, housing_mat, uv_scale=1.0, smooth=False)
+
+    bm_t = bmesh.new()
+    for sy in (-0.08, 0.08):
+        bmesh.ops.create_cone(
+            bm_t, cap_ends=True, segments=10, radius1=0.028, radius2=0.028, depth=1.68,
+            matrix=Matrix.Translation((0, sy, -0.105)) @ Euler((0, math.pi * 0.5, 0), 'XYZ').to_matrix().to_4x4()
+        )
+    create_obj_from_bm("FixtureTubes", bm_t, tube_mat, uv_scale=1.0, smooth=True)
+    export_glb("fluorescent_fixture.glb")
+
+
+# =============================================================================
+# 17. SECURITY "IN CASE OF EMERGENCY" WEAPON CASE (0.95m wide, 1.48m tall)
+# =============================================================================
+def build_emergency_case():
+    clear_scene()
+    ped_mat = make_material("EmergSteel", (0.22, 0.24, 0.27), 0.76, 0.40)
+    red_mat = make_material("EmergRed", (0.76, 0.12, 0.10), 0.25, 0.38)
+    glow_mat = make_material("EmergGlow", (1.0, 0.72, 0.20), 0.0, 0.18, emission=(1.0, 0.70, 0.18))
+
+    # Pedestal stand + rear backing cabinet
+    bm_p = bmesh.new()
+    add_beveled_box(bm_p, (0.86, 0.54, 0.12), center=(0, 0, 0.06), bevel=0.015, segs=1)
+    add_beveled_box(bm_p, (0.58, 0.40, 0.56), center=(0, -0.02, 0.40), bevel=0.015, segs=1)
+    # Recessed backplate for the floating revolver
+    add_beveled_box(bm_p, (0.82, 0.10, 0.72), center=(0, -0.18, 1.04), bevel=0.012, segs=1)
+    create_obj_from_bm("EmergencyPedestal", bm_p, ped_mat, uv_scale=1.0, smooth=False)
+
+    # High-visibility red safety cabinet frame (open front so player sees revolver inside)
+    bm_r = bmesh.new()
+    add_beveled_box(bm_r, (0.90, 0.46, 0.09), center=(0, 0.0, 0.69), bevel=0.012, segs=1)
+    add_beveled_box(bm_r, (0.90, 0.46, 0.09), center=(0, 0.0, 1.42), bevel=0.012, segs=1)
+    add_beveled_box(bm_r, (0.09, 0.44, 0.74), center=(-0.41, 0.0, 1.05), bevel=0.012, segs=1)
+    add_beveled_box(bm_r, (0.09, 0.44, 0.74), center=(0.41, 0.0, 1.05), bevel=0.012, segs=1)
+    create_obj_from_bm("EmergencyRedFrame", bm_r, red_mat, uv_scale=1.0, smooth=False)
+
+    # Interior amber beacon strip at top of cabinet
+    bm_g = bmesh.new()
+    add_beveled_box(bm_g, (0.68, 0.08, 0.04), center=(0, -0.02, 1.35), bevel=0.004, segs=1)
+    create_obj_from_bm("EmergencyBeacon", bm_g, glow_mat, uv_scale=1.0, smooth=False)
+    export_glb("emergency_case.glb")
+
+
+# =============================================================================
+# 18. WALL MONITOR BANK (2.05m wide, 2.15m tall, triple security screens)
+# =============================================================================
+def build_wall_monitor_bank():
+    clear_scene()
+    frame_mat = make_material("MonFrame", (0.18, 0.21, 0.25), 0.78, 0.38)
+    bezel_mat = make_material("MonBezel", (0.09, 0.10, 0.12), 0.50, 0.48)
+    scr_cyan = make_material("MonCyan", (0.12, 0.80, 0.96), 0.0, 0.14, emission=(0.14, 0.88, 1.0))
+    scr_green = make_material("MonGreen", (0.18, 0.88, 0.48), 0.0, 0.14, emission=(0.20, 0.95, 0.52))
+    scr_amber = make_material("MonAmber", (0.98, 0.60, 0.14), 0.0, 0.14, emission=(1.0, 0.64, 0.16))
+    led_red = make_material("MonLedRed", (1.0, 0.20, 0.16), 0.0, 0.16, emission=(1.0, 0.22, 0.16))
+
+    # Heavy floor-to-head stand + lower control shelf + cable trunking
+    bm_f = bmesh.new()
+    add_beveled_box(bm_f, (2.00, 0.44, 0.10), center=(0, 0, 0.05), bevel=0.015, segs=1)
+    add_beveled_box(bm_f, (0.14, 0.34, 2.02), center=(-0.86, -0.04, 1.08), bevel=0.014, segs=1)
+    add_beveled_box(bm_f, (0.14, 0.34, 2.02), center=(0.86, -0.04, 1.08), bevel=0.014, segs=1)
+    add_beveled_box(bm_f, (1.88, 0.32, 0.12), center=(0, -0.04, 2.08), bevel=0.014, segs=1)
+    add_beveled_box(bm_f, (1.84, 0.22, 0.92), center=(0, -0.08, 1.48), bevel=0.016, segs=1)
+    # Lower angled diagnostic shelf
+    add_beveled_box(bm_f, (1.76, 0.38, 0.12), center=(0, 0.06, 0.88), bevel=0.012, segs=1)
+    # Rear cable conduits
+    for sx in (-0.36, 0.0, 0.36):
+        add_beveled_box(bm_f, (0.09, 0.10, 0.82), center=(sx, -0.10, 0.46), bevel=0.01, segs=1)
+    create_obj_from_bm("MonitorFrame", bm_f, frame_mat, uv_scale=1.0, smooth=False)
+
+    # Triple monitor bezels & lower key strip
+    bm_b = bmesh.new()
+    add_beveled_box(bm_b, (0.54, 0.08, 0.72), center=(-0.60, 0.05, 1.48), bevel=0.01, segs=1)
+    add_beveled_box(bm_b, (0.64, 0.08, 0.76), center=(0.0, 0.06, 1.48), bevel=0.01, segs=1)
+    add_beveled_box(bm_b, (0.54, 0.08, 0.72), center=(0.60, 0.05, 1.48), bevel=0.01, segs=1)
+    add_beveled_box(bm_b, (1.42, 0.18, 0.05), center=(0.0, 0.14, 0.95), bevel=0.008, segs=1)
+    create_obj_from_bm("MonitorBezels", bm_b, bezel_mat, uv_scale=1.2, smooth=False)
+
+    # Left green telemetry screen + subtle bar reliefs
+    bm_g = bmesh.new()
+    add_beveled_box(bm_g, (0.46, 0.03, 0.62), center=(-0.60, 0.085, 1.48), bevel=0.004, segs=1)
+    create_obj_from_bm("ScreenGreen", bm_g, scr_green, uv_scale=1.0, smooth=False)
+
+    # Center cyan wide radar/map screen
+    bm_c = bmesh.new()
+    add_beveled_box(bm_c, (0.56, 0.03, 0.66), center=(0.0, 0.095, 1.48), bevel=0.004, segs=1)
+    create_obj_from_bm("ScreenCyan", bm_c, scr_cyan, uv_scale=1.0, smooth=False)
+
+    # Right amber alert screen
+    bm_a = bmesh.new()
+    add_beveled_box(bm_a, (0.46, 0.03, 0.62), center=(0.60, 0.085, 1.48), bevel=0.004, segs=1)
+    create_obj_from_bm("ScreenAmber", bm_a, scr_amber, uv_scale=1.0, smooth=False)
+
+    # Status LEDs along top header and shelf
+    bm_r = bmesh.new()
+    for sx in (-0.72, -0.58, 0.58, 0.72):
+        add_beveled_box(bm_r, (0.06, 0.03, 0.035), center=(sx, 0.11, 2.08), bevel=0.003, segs=1)
+    create_obj_from_bm("StatusLeds", bm_r, led_red, uv_scale=1.0, smooth=False)
+    export_glb("wall_monitor_bank.glb")
+
+
+# =============================================================================
+# 19. HOLOGRAPHIC TACTICAL / SCAN TABLE (1.45m wide, 1.62m tall with holo)
+# =============================================================================
+def build_holo_table():
+    clear_scene()
+    base_mat = make_material("HoloBase", (0.20, 0.23, 0.27), 0.78, 0.36)
+    trim_mat = make_material("HoloTrim", (0.11, 0.13, 0.16), 0.65, 0.45)
+    holo_cyan = make_material("HoloGlow", (0.16, 0.88, 1.0), 0.0, 0.12, emission=(0.18, 0.92, 1.0))
+    holo_amber = make_material("HoloAccent", (1.0, 0.65, 0.18), 0.0, 0.15, emission=(1.0, 0.68, 0.20))
+
+    # Octagonal heavy base, pedestal column, and splayed table rim
+    bm_b = bmesh.new()
+    bmesh.ops.create_cone(bm_b, cap_ends=True, segments=8, radius1=0.62, radius2=0.52, depth=0.14,
+                          matrix=Matrix.Translation((0, 0, 0.07)))
+    bmesh.ops.create_cone(bm_b, cap_ends=True, segments=8, radius1=0.34, radius2=0.38, depth=0.62,
+                          matrix=Matrix.Translation((0, 0, 0.45)))
+    bmesh.ops.create_cone(bm_b, cap_ends=True, segments=8, radius1=0.58, radius2=0.74, depth=0.18,
+                          matrix=Matrix.Translation((0, 0, 0.83)))
+    for i in range(4):
+        ang = i * (math.pi * 0.5) + math.pi * 0.25
+        add_beveled_box(bm_b, (0.12, 0.26, 0.56), center=(math.cos(ang) * 0.42, math.sin(ang) * 0.42, 0.42),
+                        bevel=0.012, segs=1)
+    create_obj_from_bm("HoloChassis", bm_b, base_mat, uv_scale=1.0, smooth=False)
+
+    # Dark recessed projector dish
+    bm_t = bmesh.new()
+    bmesh.ops.create_cone(bm_t, cap_ends=True, segments=16, radius1=0.56, radius2=0.56, depth=0.04,
+                          matrix=Matrix.Translation((0, 0, 0.925)))
+    create_obj_from_bm("HoloDish", bm_t, trim_mat, uv_scale=1.2, smooth=True)
+
+    # Glowing cyan emitter ring + floating holographic scan rings & spire wireframe
+    bm_h = bmesh.new()
+    add_torus_to_bm(bm_h, 0.50, 0.025, 24, 8, Matrix.Translation((0, 0, 0.95)))
+    add_torus_to_bm(bm_h, 0.44, 0.014, 24, 6, Matrix.Translation((0, 0, 1.18)))
+    add_torus_to_bm(bm_h, 0.30, 0.012, 20, 6, Matrix.Translation((0, 0, 1.38)))
+    # Central holographic excavation terrain/tower crystal
+    bmesh.ops.create_cone(bm_h, cap_ends=True, segments=6, radius1=0.22, radius2=0.05, depth=0.42,
+                          matrix=Matrix.Translation((0, 0, 1.28)))
+    # Floating data callout bars around perimeter
+    for i in range(4):
+        ang = i * (math.pi * 0.5)
+        cx, cy = math.cos(ang) * 0.46, math.sin(ang) * 0.46
+        add_beveled_box(bm_h, (0.14, 0.025, 0.06), center=(cx, cy, 1.28 + (i % 2) * 0.12), bevel=0.003, segs=1)
+    create_obj_from_bm("HoloProjection", bm_h, holo_cyan, uv_scale=1.0, smooth=True)
+
+    # Amber target marker hovering at apex of hologram
+    bm_a = bmesh.new()
+    bmesh.ops.create_icosphere(bm_a, subdivisions=1, radius=0.065, matrix=Matrix.Translation((0, 0, 1.58)))
+    create_obj_from_bm("HoloApex", bm_a, holo_amber, uv_scale=1.0, smooth=False)
+    export_glb("holo_table.glb")
+
+
+# =============================================================================
+# 20. CRYO / ARTIFACT CONTAINMENT POD (1.05m wide, 2.38m tall)
+# =============================================================================
+def build_cryo_containment_pod():
+    clear_scene()
+    steel_mat = make_material("CryoSteel", (0.22, 0.25, 0.29), 0.80, 0.36)
+    hazard_mat = make_material("CryoHazard", (0.88, 0.64, 0.12), 0.12, 0.48)
+    core_mat = make_material("CryoFluid", (0.14, 0.86, 0.78), 0.0, 0.10, emission=(0.16, 0.90, 0.82))
+    spec_mat = make_material("CryoSpecimen", (0.16, 0.10, 0.22), 0.35, 0.40, emission=(0.45, 0.16, 0.68))
+
+    # Heavy octagonal base, top manifold cap, and 4 external vertical struts
+    bm_s = bmesh.new()
+    bmesh.ops.create_cone(bm_s, cap_ends=True, segments=12, radius1=0.54, radius2=0.48, depth=0.36,
+                          matrix=Matrix.Translation((0, 0, 0.18)))
+    bmesh.ops.create_cone(bm_s, cap_ends=True, segments=12, radius1=0.48, radius2=0.52, depth=0.34,
+                          matrix=Matrix.Translation((0, 0, 2.20)))
+    for i in range(4):
+        ang = i * (math.pi * 0.5) + math.pi * 0.25
+        cx, cy = math.cos(ang) * 0.44, math.sin(ang) * 0.44
+        bmesh.ops.create_cone(bm_s, cap_ends=True, segments=8, radius1=0.055, radius2=0.055, depth=1.82,
+                              matrix=Matrix.Translation((cx, cy, 1.20)))
+    # Front mini control box on base
+    add_beveled_box(bm_s, (0.34, 0.22, 0.38), center=(0, 0.46, 0.46), bevel=0.012, segs=1)
+    create_obj_from_bm("CryoChassis", bm_s, steel_mat, uv_scale=1.0, smooth=False)
+
+    # Warning hazard rings at base and crown
+    bm_h = bmesh.new()
+    add_torus_to_bm(bm_h, 0.49, 0.028, 20, 8, Matrix.Translation((0, 0, 0.36)))
+    add_torus_to_bm(bm_h, 0.49, 0.028, 20, 8, Matrix.Translation((0, 0, 2.02)))
+    create_obj_from_bm("CryoHazard", bm_h, hazard_mat, uv_scale=1.0, smooth=True)
+
+    # Luminous cyan-teal containment chamber cylinder
+    bm_c = bmesh.new()
+    bmesh.ops.create_cone(bm_c, cap_ends=True, segments=16, radius1=0.34, radius2=0.34, depth=1.64,
+                          matrix=Matrix.Translation((0, 0, 1.20)))
+    # Status panel glow on front box
+    add_beveled_box(bm_c, (0.24, 0.03, 0.16), center=(0, 0.57, 0.52), bevel=0.004, segs=1)
+    create_obj_from_bm("CryoCore", bm_c, core_mat, uv_scale=1.0, smooth=True)
+
+    # Suspended dark-violet artifact crystal rings inside
+    bm_sp = bmesh.new()
+    add_torus_to_bm(bm_sp, 0.37, 0.018, 16, 6, Matrix.Translation((0, 0, 1.20)))
+    create_obj_from_bm("CryoRing", bm_sp, spec_mat, uv_scale=1.0, smooth=True)
+    export_glb("cryo_containment_pod.glb")
+
+
+# =============================================================================
+# 21. RESEARCH LAB WORKSTATION (1.72m wide, 1.48m tall, monitors + scanner)
+# =============================================================================
+def build_lab_workstation():
+    clear_scene()
+    frame_mat = make_material("LabSteel", (0.24, 0.27, 0.31), 0.74, 0.40)
+    top_mat = make_material("LabTop", (0.62, 0.65, 0.68), 0.18, 0.38)
+    dark_mat = make_material("LabDark", (0.11, 0.12, 0.14), 0.55, 0.48)
+    scr_cyan = make_material("LabCyan", (0.16, 0.84, 0.98), 0.0, 0.14, emission=(0.18, 0.88, 1.0))
+    vial_green = make_material("LabVial", (0.22, 0.95, 0.48), 0.0, 0.12, emission=(0.24, 1.0, 0.50))
+
+    # Bench legs, under-desk PC tower, and side support frame
+    bm_f = bmesh.new()
+    add_beveled_box(bm_f, (0.12, 0.72, 0.82), center=(-0.76, 0, 0.41), bevel=0.012, segs=1)
+    add_beveled_box(bm_f, (0.12, 0.72, 0.82), center=(0.76, 0, 0.41), bevel=0.012, segs=1)
+    add_beveled_box(bm_f, (1.44, 0.08, 0.54), center=(0, -0.32, 0.52), bevel=0.01, segs=1)
+    # Under-desk equipment tower
+    add_beveled_box(bm_f, (0.34, 0.54, 0.64), center=(0.48, -0.04, 0.34), bevel=0.014, segs=1)
+    create_obj_from_bm("LabFrame", bm_f, frame_mat, uv_scale=1.0, smooth=False)
+
+    # Clean light-gray composite lab countertop
+    bm_t = bmesh.new()
+    add_beveled_box(bm_t, (1.72, 0.82, 0.07), center=(0, 0, 0.85), bevel=0.012, segs=1)
+    create_obj_from_bm("LabTop", bm_t, top_mat, uv_scale=1.0, smooth=False)
+
+    # Dual monitor housings, keyboard, and microscope/scanner stand
+    bm_d = bmesh.new()
+    add_beveled_box(bm_d, (0.50, 0.07, 0.34), center=(-0.22, -0.18, 1.22), bevel=0.008, segs=1)
+    add_beveled_box(bm_d, (0.50, 0.07, 0.34), center=(0.34, -0.14, 1.22), bevel=0.008, segs=1)
+    add_beveled_box(bm_d, (0.08, 0.08, 0.24), center=(-0.22, -0.22, 0.98), bevel=0.006, segs=1)
+    add_beveled_box(bm_d, (0.08, 0.08, 0.24), center=(0.34, -0.18, 0.98), bevel=0.006, segs=1)
+    add_beveled_box(bm_d, (0.56, 0.22, 0.04), center=(0.04, 0.14, 0.90), bevel=0.006, segs=1)
+    # Optical scanner / microscope rig on left side
+    add_beveled_box(bm_d, (0.24, 0.26, 0.06), center=(-0.64, 0.06, 0.91), bevel=0.008, segs=1)
+    add_beveled_box(bm_d, (0.08, 0.08, 0.36), center=(-0.68, -0.02, 1.10), bevel=0.006, segs=1)
+    add_beveled_box(bm_d, (0.14, 0.22, 0.12), center=(-0.64, 0.08, 1.24), bevel=0.008, segs=1)
+    create_obj_from_bm("LabEquip", bm_d, dark_mat, uv_scale=1.2, smooth=False)
+
+    # Glowing dual screens
+    bm_c = bmesh.new()
+    add_beveled_box(bm_c, (0.44, 0.025, 0.28), center=(-0.22, -0.142, 1.22), bevel=0.003, segs=1)
+    add_beveled_box(bm_c, (0.44, 0.025, 0.28), center=(0.34, -0.102, 1.22), bevel=0.003, segs=1)
+    create_obj_from_bm("LabScreens", bm_c, scr_cyan, uv_scale=1.0, smooth=False)
+
+    # Glowing specimen vials in rack on right side
+    bm_v = bmesh.new()
+    for sx in (0.62, 0.70, 0.78):
+        bmesh.ops.create_cone(bm_v, cap_ends=True, segments=8, radius1=0.026, radius2=0.026, depth=0.18,
+                              matrix=Matrix.Translation((sx, 0.14, 0.98)))
+    create_obj_from_bm("LabVials", bm_v, vial_green, uv_scale=1.0, smooth=True)
+    export_glb("lab_workstation.glb")
+
+
+# =============================================================================
+# 22. INDUSTRIAL POWER GENERATOR / REACTOR (1.65m wide, 1.78m tall)
+# =============================================================================
+def build_power_generator():
+    clear_scene()
+    steel_mat = make_material("GenSteel", (0.20, 0.22, 0.25), 0.82, 0.40)
+    copper_mat = make_material("GenCopper", (0.68, 0.36, 0.16), 0.88, 0.32)
+    hazard_mat = make_material("GenHazard", (0.86, 0.62, 0.12), 0.10, 0.50)
+    core_mat = make_material("GenCore", (0.20, 0.85, 1.0), 0.0, 0.14, emission=(0.22, 0.90, 1.0))
+
+    # Heavy bolted base skid, end housings, and top exhaust manifold
+    bm_s = bmesh.new()
+    add_beveled_box(bm_s, (1.64, 1.02, 0.22), center=(0, 0, 0.11), bevel=0.018, segs=1)
+    add_beveled_box(bm_s, (0.38, 0.88, 1.38), center=(-0.58, 0, 0.90), bevel=0.018, segs=1)
+    add_beveled_box(bm_s, (0.38, 0.88, 1.38), center=(0.58, 0, 0.90), bevel=0.018, segs=1)
+    # Central horizontal turbine drum
+    bmesh.ops.create_cone(
+        bm_s, cap_ends=True, segments=14, radius1=0.42, radius2=0.42, depth=0.84,
+        matrix=Matrix.Translation((0, 0, 0.92)) @ Euler((0, math.pi * 0.5, 0), 'XYZ').to_matrix().to_4x4()
+    )
+    # Top exhaust stacks
+    for sx in (-0.54, 0.54):
+        bmesh.ops.create_cone(bm_s, cap_ends=True, segments=10, radius1=0.11, radius2=0.09, depth=0.28,
+                              matrix=Matrix.Translation((sx, -0.18, 1.66)))
+    create_obj_from_bm("GenBody", bm_s, steel_mat, uv_scale=1.0, smooth=False)
+
+    # Copper induction coils wrapping the central turbine
+    bm_cu = bmesh.new()
+    for sx in (-0.24, 0.0, 0.24):
+        add_torus_to_bm(
+            bm_cu, 0.45, 0.048, 20, 8,
+            Matrix.Translation((sx, 0, 0.92)) @ Euler((0, math.pi * 0.5, 0), 'XYZ').to_matrix().to_4x4()
+        )
+    create_obj_from_bm("GenCoils", bm_cu, copper_mat, uv_scale=1.2, smooth=True)
+
+    # Yellow hazard bumper rails along base
+    bm_h = bmesh.new()
+    add_beveled_box(bm_h, (1.52, 0.06, 0.10), center=(0, 0.52, 0.14), bevel=0.008, segs=1)
+    add_beveled_box(bm_h, (1.52, 0.06, 0.10), center=(0, -0.52, 0.14), bevel=0.008, segs=1)
+    create_obj_from_bm("GenHazard", bm_h, hazard_mat, uv_scale=1.0, smooth=False)
+
+    # Glowing plasma energy conduit strips on front and back
+    bm_c = bmesh.new()
+    add_beveled_box(bm_c, (0.76, 0.05, 0.14), center=(0, 0.44, 0.92), bevel=0.006, segs=1)
+    add_beveled_box(bm_c, (0.76, 0.05, 0.14), center=(0, -0.44, 0.92), bevel=0.006, segs=1)
+    create_obj_from_bm("GenPlasma", bm_c, core_mat, uv_scale=1.0, smooth=False)
+    export_glb("power_generator.glb")
+
+
+# =============================================================================
+# 23. STANDING SECURITY / COMM TERMINAL KIOSK (0.72m wide, 1.92m tall)
+# =============================================================================
+def build_comm_terminal():
+    clear_scene()
+    steel_mat = make_material("CommSteel", (0.22, 0.25, 0.29), 0.76, 0.38)
+    dark_mat = make_material("CommDark", (0.10, 0.11, 0.14), 0.52, 0.48)
+    scr_cyan = make_material("CommCyan", (0.14, 0.82, 0.98), 0.0, 0.14, emission=(0.16, 0.88, 1.0))
+    beacon_amber = make_material("CommAmber", (1.0, 0.62, 0.14), 0.0, 0.14, emission=(1.0, 0.66, 0.16))
+
+    bm_s = bmesh.new()
+    # Weighted floor base + tall tapered kiosk column + overhead canopy
+    add_beveled_box(bm_s, (0.72, 0.56, 0.10), center=(0, 0, 0.05), bevel=0.014, segs=1)
+    add_beveled_box(bm_s, (0.58, 0.34, 1.72), center=(0, -0.06, 0.94), bevel=0.018, segs=1)
+    add_beveled_box(bm_s, (0.66, 0.48, 0.12), center=(0, 0.02, 1.84), bevel=0.014, segs=1)
+    # Waist keypad ledge
+    add_beveled_box(bm_s, (0.60, 0.28, 0.09), center=(0, 0.18, 0.98), bevel=0.01, segs=1)
+    create_obj_from_bm("CommBody", bm_s, steel_mat, uv_scale=1.0, smooth=False)
+
+    # Recessed bezel & keypad
+    bm_d = bmesh.new()
+    add_beveled_box(bm_d, (0.48, 0.06, 0.54), center=(0, 0.11, 1.38), bevel=0.008, segs=1)
+    add_beveled_box(bm_d, (0.42, 0.16, 0.04), center=(0, 0.21, 1.04), bevel=0.005, segs=1)
+    create_obj_from_bm("CommBezel", bm_d, dark_mat, uv_scale=1.2, smooth=False)
+
+    # Glowing main touchscreen
+    bm_c = bmesh.new()
+    add_beveled_box(bm_c, (0.40, 0.03, 0.44), center=(0, 0.142, 1.38), bevel=0.004, segs=1)
+    create_obj_from_bm("CommScreen", bm_c, scr_cyan, uv_scale=1.0, smooth=False)
+
+    # Overhead amber beacon strip & card reader indicator
+    bm_a = bmesh.new()
+    add_beveled_box(bm_a, (0.46, 0.04, 0.04), center=(0, 0.25, 1.84), bevel=0.004, segs=1)
+    add_beveled_box(bm_a, (0.08, 0.03, 0.03), center=(0.20, 0.14, 1.10), bevel=0.003, segs=1)
+    create_obj_from_bm("CommBeacon", bm_a, beacon_amber, uv_scale=1.0, smooth=False)
+    export_glb("comm_terminal.glb")
+
+
 if __name__ == "__main__":
     only_dread = "--only-dread" in sys.argv
-    print(f"Building Gothic architectural .glb kit into {OUT_DIR}...")
-    if not only_dread:
+    only_facility = "--only-facility" in sys.argv
+    print(f"Building architectural & facility .glb kit into {OUT_DIR}...")
+    if not only_dread and not only_facility:
         build_gothic_pillar()
         build_vault_arch()
         build_wall_sconce()
@@ -780,8 +1236,20 @@ if __name__ == "__main__":
         build_hanging_chain()
         build_stone_sarcophagus()
         build_bone_cluster()
-    build_hanging_cage()
-    build_fallen_challenger()
-    build_ritual_altar()
-    build_skull_pile_brazier()
+    if not only_facility:
+        build_hanging_cage()
+        build_fallen_challenger()
+        build_ritual_altar()
+        build_skull_pile_brazier()
+    build_facility_console()
+    build_supply_crate()
+    build_server_rack()
+    build_fluorescent_fixture()
+    build_emergency_case()
+    build_wall_monitor_bank()
+    build_holo_table()
+    build_cryo_containment_pod()
+    build_lab_workstation()
+    build_power_generator()
+    build_comm_terminal()
     print("Blender .glb kit built successfully.")

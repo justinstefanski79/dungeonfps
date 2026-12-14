@@ -79,7 +79,10 @@ func try_collect(p: PlayerExplorer) -> bool:
 	match kind:
 		Kind.IRON_KEY:
 			p.grant_iron_key()
-			msg = "IRON KEY ACQUIRED — UNLOCK THE IRON PORTCULLIS!"
+			if DungeonBuilder.is_level_facility(MenuUI.floor_depth):
+				msg = "SECURITY KEYCARD ACQUIRED — UNLOCK THE EXCAVATION AIRLOCK!"
+			else:
+				msg = "IRON KEY ACQUIRED — UNLOCK THE IRON PORTCULLIS!"
 			if combat_audio:
 				combat_audio.play_2d("key_chime", 0.03, -1.0)
 		Kind.HEALTH:
