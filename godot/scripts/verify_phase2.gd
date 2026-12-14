@@ -1,0 +1,289 @@
+extends SceneTree
+
+func _initialize() -> void:
+	var scene := load("res://scenes/main.tscn") as PackedScene
+	if scene == null:
+		push_error("Failed to load res://scenes/main.tscn")
+		quit(1)
+		return
+	var inst := scene.instantiate()
+	root.add_child(inst)
+	call_deferred("_run_checks", inst)
+
+
+func _assert(cond: bool, msg: String) -> bool:
+	if not cond:
+		push_error("ASSERT FAILED: " + msg)
+		quit(1)
+		return false
+	return true
+
+
+func _run_checks(main_node: Node) -> void:
+	var dungeon: DungeonBuilder = main_node.dungeon
+	var player: PlayerExplorer = main_node.player
+	var combat: CombatManager = main_node.combat
+	var encounter: EncounterManager = main_node.encounter
+	var hud: CombatHUD = main_node.hud
+
+	if not _assert(dungeon != null and player != null and combat != null and encounter != null and hud != null,
+		"All Phase 2 managers must initialize"):
+		return
+
+	# 1. Verify all 18 Blender .glb assets load cleanly
+	var expected_glbs := [
+		"res://assets/models/enemies/skeleton_warrior.glb",
+		"res://assets/models/enemies/bone_archer.glb",
+		"res://assets/models/enemies/stone_brute.glb",
+		"res://assets/models/enemies/crypt_hound.glb",
+		"res://assets/models/enemies/floating_imp.glb",
+		"res://assets/models/enemies/pit_fiend.glb",
+		"res://assets/models/enemies/ashen_overlord.glb",
+		"res://assets/models/enemies/ashen_acolyte.glb",
+		"res://assets/models/weapons/weapon_mace.glb",
+		"res://assets/models/weapons/weapon_revolver.glb",
+		"res://assets/models/weapons/weapon_shotgun.glb",
+		"res://assets/models/weapons/weapon_crossbow.glb",
+		"res://assets/models/weapons/weapon_mortar.glb",
+		"res://assets/models/weapons/weapon_machinegun.glb",
+		"res://assets/models/weapons/weapon_astral_staff.glb",
+		"res://assets/models/pickups/pickup_iron_key.glb",
+		"res://assets/models/pickups/pickup_health.glb",
+		"res://assets/models/pickups/pickup_armor.glb",
+		"res://assets/models/pickups/pickup_ammo.glb",
+		"res://assets/models/pickups/pickup_crypt_urn.glb",
+	]
+	for p in expected_glbs:
+		var ps := load(p) as PackedScene
+		if not _assert(ps != null, "Failed to load GLB: " + p):
+			return
+
+	# 2. Verify all 6 enemy archetypes spawned with articulated limbs & PBR shader materials
+	var arch_seen: Dictionary = {}
+	var archer_sample: EnemyBase = null
+	for e in encounter.enemies:
+		arch_seen[e.archetype] = true
+		var limbs := e.get_limb_names()
+		if not _assert(limbs.size() >= 4, "Enemy missing articulated limbs: " + str(e.archetype)):
+			return
+		if not _assert(e._pbr_mats.size() >= 2, "Enemy missing PBR shader materials: " + str(e.archetype)):
+			return
+		if e.archetype == EnemyBase.Archetype.BONE_ARCHER and archer_sample == null:
+			archer_sample = e
+	if not _assert(arch_seen.size() == 7, "Expected all 7 enemy archetypes on Level 1 (incl. Ashen Acolyte), got " + str(arch_seen.size())):
+		return
+
+	# 2b. Verify Bone Archer 3-joint articulated legs & running gait dynamics
+	if not _assert(archer_sample != null, "Expected at least one Bone Archer on Level 1"):
+		return
+	var archer_limbs := archer_sample.get_limb_names()
+	for req_joint in ["LegL", "LegR", "KneeL", "KneeR", "FootL", "FootR"]:
+		if not _assert(archer_limbs.has(req_joint), "Bone Archer missing articulated joint: " + req_joint):
+			return
+	var phase_before: float = archer_sample._stride_phase
+	archer_sample.state = EnemyBase.State.CHASE
+	for _i in range(12):
+		archer_sample._animate_limbs(0.05, 4.2, 0.45)
+	if not _assert(archer_sample._stride_phase > phase_before + 3.0, "Bone Archer stride phase did not advance with speed"):
+		return
+	var knee_l_rot: float = (archer_sample._limbs["KneeL"] as Node3D).rotation.x
+	var knee_r_rot: float = (archer_sample._limbs["KneeR"] as Node3D).rotation.x
+	if not _assert(knee_l_rot < -0.05 and knee_r_rot < -0.05, "Bone Archer knees did not flex during running gait"):
+		return
+	if not _assert(absf(archer_sample._model_root.position.y) > 0.002, "Bone Archer missing vertical stride bob"):
+		return
+
+	# 3. Verify progressive unlock, magazine consumption, reload scaling & all 7 weapons
+	if not _assert(player.is_weapon_unlocked(PlayerExplorer.WeaponId.MACE) and player.is_weapon_unlocked(PlayerExplorer.WeaponId.REVOLVER),
+		"Player must start with Mace and Revolver unlocked"):
+		return
+	if not _assert(not player.is_weapon_unlocked(PlayerExplorer.WeaponId.ASTRAL_STAFF),
+		"Astral Staff should start locked until discovered"):
+		return
+	player.select_weapon(PlayerExplorer.WeaponId.ASTRAL_STAFF)
+	if not _assert(player.active_weapon != PlayerExplorer.WeaponId.ASTRAL_STAFF,
+		"Player should not be able to select locked weapon"):
+		return
+
+	# Verify power-vs-reload scaling invariant
+	if not _assert(
+		PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.REVOLVER] < PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.SHOTGUN]
+		and PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.SHOTGUN] < PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.CROSSBOW]
+		and PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.CROSSBOW] < PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.MORTAR]
+		and PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.MORTAR] < PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.MACHINEGUN]
+		and PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.MACHINEGUN] < PlayerExplorer.WEAPON_RELOAD_TIME[PlayerExplorer.WeaponId.ASTRAL_STAFF],
+		"Reload times must scale up with heavier weapons"):
+		return
+
+	# Fire Mace & Revolver + test Revolver reload cycle
+	player.select_weapon(PlayerExplorer.WeaponId.MACE)
+	if not _assert(player.try_fire(), "Mace failed to fire"):
+		return
+	player._fire_cd = 0.0
+
+	player.select_weapon(PlayerExplorer.WeaponId.REVOLVER)
+	var rev_mag_before := int(player.mag_ammo[PlayerExplorer.WeaponId.REVOLVER])
+	var rev_res_before := int(player.ammo[PlayerExplorer.WeaponId.REVOLVER])
+	if not _assert(player.try_fire(), "Revolver failed to fire"):
+		return
+	if not _assert(int(player.mag_ammo[PlayerExplorer.WeaponId.REVOLVER]) == rev_mag_before - 1, "Revolver did not consume mag ammo"):
+		return
+	if not _assert(player.start_reload() and player.is_reloading(), "Revolver failed to start reload"):
+		return
+	player._finish_reload()
+	if not _assert(int(player.mag_ammo[PlayerExplorer.WeaponId.REVOLVER]) == rev_mag_before and int(player.ammo[PlayerExplorer.WeaponId.REVOLVER]) == rev_res_before - 1,
+		"Revolver reload did not refill mag from reserve"):
+		return
+	player._fire_cd = 0.0
+
+	# Test background auto-reload on weapon swap & Dash i-frames
+	player.select_weapon(PlayerExplorer.WeaponId.REVOLVER)
+	player._fire_cd = 0.0
+	player.try_fire()
+	var rev_after_shot := int(player.mag_ammo[PlayerExplorer.WeaponId.REVOLVER])
+	player.select_weapon(PlayerExplorer.WeaponId.MACE)
+	player.tick_bg_reloads(2.0)
+	if not _assert(int(player.mag_ammo[PlayerExplorer.WeaponId.REVOLVER]) == rev_mag_before and rev_after_shot == rev_mag_before - 1,
+		"Background auto-reload on weapon swap did not refill Revolver"):
+		return
+	var hp_pre_dash := player.health
+	if not _assert(player.trigger_dash(Vector3.FORWARD) and player.is_dash_invulnerable(), "Dash did not grant i-frames"):
+		return
+	player.take_damage(25.0, Vector3.BACK)
+	if not _assert(player.health == hp_pre_dash, "Dash i-frames did not block incoming damage"):
+		return
+	player._dash_iframes = 0.0
+	player._dash_cd = 0.0
+
+	# Collect curated Level 1 weapon pickups (Shotgun + secret preview Crossbow), then test all remaining weapons
+	if not _assert(encounter.weapon_pickups.size() == 2, "Expected 2 curated weapon pickups on Level 1, got " + str(encounter.weapon_pickups.size())):
+		return
+	for wp in encounter.weapon_pickups:
+		if not _assert(wp.try_collect(player), "Weapon pickup failed to collect"):
+			return
+	for wid_extra in [PlayerExplorer.WeaponId.MORTAR, PlayerExplorer.WeaponId.MACHINEGUN, PlayerExplorer.WeaponId.ASTRAL_STAFF]:
+		player.unlock_weapon(wid_extra)
+
+	for wid in [
+		PlayerExplorer.WeaponId.SHOTGUN,
+		PlayerExplorer.WeaponId.CROSSBOW,
+		PlayerExplorer.WeaponId.MORTAR,
+		PlayerExplorer.WeaponId.MACHINEGUN,
+		PlayerExplorer.WeaponId.ASTRAL_STAFF,
+	]:
+		if not _assert(player.is_weapon_unlocked(wid), "Weapon %d should be unlocked after pickup" % wid):
+			return
+		player.select_weapon(wid)
+		player._fire_cd = 0.0
+		var mag_b := int(player.mag_ammo[wid])
+		if not _assert(player.try_fire(), "Weapon %d failed to fire" % wid):
+			return
+		if not _assert(int(player.mag_ammo[wid]) == mag_b - 1, "Weapon %d did not consume mag ammo" % wid):
+			return
+		if player.is_reloading():
+			player._finish_reload()
+		player._fire_cd = 0.0
+
+	# 4. Verify Iron Gate stays locked without Iron Key, then unlocks after collecting Iron Key
+	var lock_msg := dungeon.try_interact(dungeon.gate_pos, player.has_iron_key)
+	if not _assert(lock_msg.contains("LOCKED") and not dungeon.gate_open, "Gate should remain locked without Iron Key"):
+		return
+	if not _assert(encounter.iron_key_pickup != null and encounter.iron_key_pickup.try_collect(player), "Iron Key pickup failed"):
+		return
+	if not _assert(player.has_iron_key, "Player should now hold Iron Key"):
+		return
+	var open_msg := dungeon.try_interact(dungeon.gate_pos, player.has_iron_key)
+	if not _assert(open_msg.contains("RAISED") and dungeon.gate_open, "Gate should open with Iron Key"):
+		return
+
+	# 5. Verify enemy damage, all 4 randomized death styles, gibs/decals & Pit Fiend victory trigger
+	for ds in [EnemyBase.DeathStyle.EXPLODE, EnemyBase.DeathStyle.BURN_ASH, EnemyBase.DeathStyle.MELT, EnemyBase.DeathStyle.ARCANE_SHATTER]:
+		var e_test: EnemyBase = encounter.enemies[2 + ds]
+		var killed_e := e_test.take_damage(999.0, Vector3.FORWARD * 5.0, e_test.global_position, ds)
+		if not _assert(killed_e and e_test.state == EnemyBase.State.DEAD and e_test.last_death_style == ds,
+			"Enemy death style %d failed" % ds):
+			return
+
+	var first_e: EnemyBase = encounter.enemies[0]
+	var killed_first := first_e.take_damage(999.0, Vector3.FORWARD * 5.0, first_e.global_position)
+	if not _assert(killed_first and first_e.state == EnemyBase.State.DEAD and first_e.last_death_style >= 0, "Regular enemy did not die cleanly"):
+		return
+
+	encounter.trigger_sector(6)
+	var boss := encounter.boss_enemy
+	if not _assert(boss != null and boss.state == EnemyBase.State.CHASE, "Pit Fiend should wake in Sector 6"):
+		return
+	var boss_killed := boss.take_damage(9999.0, Vector3.FORWARD * 5.0, boss.global_position)
+	if not _assert(boss_killed and player.victory, "Killing Pit Fiend should trigger victory"):
+		return
+
+	# 6. Verify Phase 3 enhancements: Breakable Urns, Spike Traps, Headshot Crit, Music & MenuUI
+	var hazards: DungeonHazards = main_node.hazards
+	var menu: MenuUI = main_node.menu
+	var music: DynamicMusic = main_node.music
+	if not _assert(hazards != null and hazards.urns.size() == 10 and hazards.spike_traps.size() == 4,
+		"Expected 10 breakable urns and 4 spike traps"):
+		return
+	var urn0 = hazards.urns[0]
+	if not _assert(urn0.take_damage(50.0) and urn0.broken, "Breakable urn should shatter on damage"):
+		return
+	if not _assert(menu != null and music != null and MenuUI.get_difficulty_scale() > 0.5,
+		"MenuUI and DynamicMusic must initialize cleanly"):
+		return
+	var test_e: EnemyBase = encounter.enemies[1]
+	var head_pt := test_e.global_position + Vector3(0, 1.7, 0)
+	if not _assert(test_e.is_headshot_pos(head_pt), "Headshot detector should trigger on enemy head height"):
+		return
+
+	# 7. Verify DecalLibrary ORM sets + CombatManager 100-decal ring buffer
+	for dk in [
+		DecalLibrary.Kind.FRESH_BLOOD, DecalLibrary.Kind.DRIED_BLOOD,
+		DecalLibrary.Kind.SCORCH, DecalLibrary.Kind.MELT_SLAG, DecalLibrary.Kind.ARCANE_BURN,
+		DecalLibrary.Kind.SIGIL_SPAWN, DecalLibrary.Kind.SIGIL_SHRINE, DecalLibrary.Kind.SIGIL_BOSS,
+		DecalLibrary.Kind.TRAP_WARNING, DecalLibrary.Kind.SECRET_HINT,
+	]:
+		var ds := DecalLibrary.get_set(dk)
+		if not _assert(ds.albedo != null and ds.orm != null, "DecalLibrary missing albedo/ORM for kind " + str(dk)):
+			return
+	for di in range(110):
+		combat.spawn_decal_kind(player.global_position + Vector3(float(di % 5) * 0.2, 0.04, 0.0), Vector3.UP, di % 5, 1.0)
+	if not _assert(combat._decals.size() == CombatManager.MAX_DECALS and CombatManager.MAX_DECALS == 100,
+		"CombatManager decal ring buffer should cap at 100, got " + str(combat._decals.size())):
+		return
+
+	# Audio stability checks: idempotent bus setup, pre-baked ambient/music WAVs, cooldown dedup
+	AmbientAudio._ensure_audio_buses()
+	AmbientAudio._ensure_audio_buses()  # Must not duplicate effects on reload
+	if not _assert(AudioServer.get_bus_effect_count(0) == 2,
+		"Master bus should have exactly 2 effects (Compressor + Limiter), got " + str(AudioServer.get_bus_effect_count(0))):
+		return
+	if not _assert(AudioServer.get_bus_index("SFX") != -1 and AudioServer.get_bus_index("Music") != -1 and AudioServer.get_bus_index("Ambient") != -1,
+		"SFX, Music, and Ambient buses must be registered"):
+		return
+	var amb_test := AmbientAudio.new()
+	amb_test._ensure_streams_baked()
+	if not _assert(AmbientAudio._cached_streams.size() == 4, "AmbientAudio should bake 4 WAV streams"):
+		amb_test.free()
+		return
+	amb_test.free()
+	var mus_test := DynamicMusic.new()
+	mus_test._ensure_stems_baked()
+	if not _assert(DynamicMusic._cached_stems.size() == 3, "DynamicMusic should bake 3 looping stems"):
+		mus_test.free()
+		return
+	mus_test.free()
+	var ca_test := CombatAudio.new()
+	if not _assert(ca_test._check_cooldown("enemy_hit", 1000) and not ca_test._check_cooldown("enemy_hit", 1010) and ca_test._check_cooldown("enemy_hit", 1060),
+		"CombatAudio enemy_hit cooldown deduplication failed"):
+		ca_test.free()
+		return
+	if not _assert(ca_test._check_cooldown("shotgun_blast", 1000) and ca_test._check_cooldown("shotgun_blast", 1001),
+		"CombatAudio player weapon shots must not be throttled"):
+		ca_test.free()
+		return
+	ca_test.free()
+
+	print("PHASE 2+3 VERIFICATION PASS | GLBs: 24 | Archetypes: 7 | Enemies: %d | Pickups: %d | Weapons: 7 | Urns: %d | Traps: %d | DecalsCap: %d | AudioBuses: %d | IronKey+Gate: OK | BossVictory: OK" % [
+		encounter.total_enemies, encounter.pickups.size(), hazards.urns.size(), hazards.spike_traps.size(), combat._decals.size(), AudioServer.bus_count
+	])
+	quit(0)

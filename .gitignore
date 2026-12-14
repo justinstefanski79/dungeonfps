@@ -1,0 +1,14 @@
+# Compiled C++ prototype artifacts
+/dungeonfps
+*.o
+
+# Godot 4 local import cache (regenerates automatically on open / --import)
+godot/.godot/
+
+# Python / OS / Editor artifacts
+__pycache__/
+*.pyc
+*.tmp
+*.swp
+*~
+.DS_Store

@@ -1,0 +1,262 @@
+class_name DecalLibrary
+extends RefCounted
+
+enum Kind {
+	FRESH_BLOOD,
+	DRIED_BLOOD,
+	SCORCH,
+	MELT_SLAG,
+	ARCANE_BURN,
+	SIGIL_SPAWN,
+	SIGIL_SHRINE,
+	SIGIL_BOSS,
+	TRAP_WARNING,
+	SECRET_HINT,
+}
+
+static var _cache: Dictionary = {}
+
+
+static func get_set(kind: int) -> Dictionary:
+	if _cache.has(kind):
+		return _cache[kind]
+	var data := _build_set(kind)
+	_cache[kind] = data
+	return data
+
+
+static func _make_orm_tex(sz: int, rough_fn: Callable, metal_val: float = 0.0) -> ImageTexture:
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var half := float(sz) * 0.5
+	for y in sz:
+		for x in sz:
+			var dx := (float(x) - half) / half
+			var dy := (float(y) - half) / half
+			var r := sqrt(dx * dx + dy * dy)
+			var ang := atan2(dy, dx)
+			var rough: float = clampf(float(rough_fn.call(dx, dy, r, ang)), 0.04, 0.98)
+			img.set_pixel(x, y, Color(1.0, rough, metal_val, 1.0))
+	return ImageTexture.create_from_image(img)
+
+
+static func _build_splat_set(col: Color, seed_val: int, inner_rough: float, outer_rough: float,
+		em_col: Color = Color(0, 0, 0, 0), em_strength: float = 0.0, star_sharpness: float = 0.0) -> Dictionary:
+	var sz := 128
+	var alb := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var orm := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var em: Image = Image.create(sz, sz, false, Image.FORMAT_RGBA8) if em_strength > 0.0 else null
+	var half := float(sz) * 0.5
+
+	for y in sz:
+		for x in sz:
+			var dx := (float(x) - half) / half
+			var dy := (float(y) - half) / half
+			var r := sqrt(dx * dx + dy * dy)
+			var ang := atan2(dy, dx)
+			var lobe := 0.56 + 0.17 * sin(ang * 5.0 + seed_val) + 0.11 * cos(ang * 9.0 - seed_val * 0.7)
+			if star_sharpness > 0.0:
+				lobe += star_sharpness * pow(absf(cos(ang * 3.0 + seed_val * 0.3)), 3.0)
+			var a := clampf((lobe - r) * 5.2, 0.0, 1.0)
+			if r > lobe and r < 0.95:
+				var d := sin(ang * 13.0 + r * 18.0 + seed_val) * cos(ang * 7.0 - r * 14.0)
+				if d > 0.72:
+					a = maxf(a, 0.85 * (1.0 - r))
+
+			# Subtle tonal variation across the stain so it never looks flat
+			var n := 0.86 + 0.14 * sin(dx * 9.0 + seed_val) * cos(dy * 9.0 - seed_val)
+			var edge_dark := lerpf(0.78, 1.08, clampf(1.0 - r / maxf(0.1, lobe), 0.0, 1.0))
+			var c := Color(
+				clampf(col.r * n * edge_dark, 0.0, 1.0),
+				clampf(col.g * n * edge_dark, 0.0, 1.0),
+				clampf(col.b * n * edge_dark, 0.0, 1.0),
+				col.a * a
+			)
+			alb.set_pixel(x, y, c)
+
+			var rough := lerpf(inner_rough, outer_rough, clampf(r / maxf(0.15, lobe), 0.0, 1.0))
+			orm.set_pixel(x, y, Color(1.0, clampf(rough, 0.05, 0.98), 0.0, a))
+
+			if em != null:
+				var rim := clampf(1.0 - absf(r - lobe * 0.62) * 4.5, 0.0, 1.0) * a
+				var core := clampf(1.0 - r * 1.8, 0.0, 1.0) * a
+				var ev := clampf((rim * 0.75 + core * 0.65) * em_strength, 0.0, 1.0)
+				em.set_pixel(x, y, Color(em_col.r * ev, em_col.g * ev, em_col.b * ev, a))
+
+	var res := {
+		"albedo": ImageTexture.create_from_image(alb),
+		"orm": ImageTexture.create_from_image(orm),
+		"emission": ImageTexture.create_from_image(em) if em != null else null,
+	}
+	return res
+
+
+static func _point_seg_dist(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := b - a
+	var l2 := ab.length_squared()
+	if l2 < 0.00001:
+		return p.distance_to(a)
+	var t := clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+	return p.distance_to(a + ab * t)
+
+
+static func _build_sigil_set(points_n: int, step_k: int, base_col: Color, em_col: Color,
+		ring_radii: Array, line_w: float, has_char_bg: bool = true) -> Dictionary:
+	var sz := 256
+	var alb := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var orm := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var em := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var half := float(sz) * 0.5
+
+	# Precompute star polygon vertices
+	var verts: Array[Vector2] = []
+	var star_r: float = float(ring_radii[0]) if ring_radii.size() > 0 else 0.76
+	for i in points_n:
+		var a := -PI * 0.5 + float(i) * TAU / float(points_n)
+		verts.append(Vector2(cos(a) * star_r, sin(a) * star_r))
+
+	for y in sz:
+		for x in sz:
+			var p := Vector2((float(x) - half) / half, (float(y) - half) / half)
+			var r := p.length()
+			var ang := atan2(p.y, p.x)
+
+			var line_mask := 0.0
+			for rr in ring_radii:
+				var d := absf(r - float(rr))
+				line_mask = maxf(line_mask, clampf(1.0 - d / line_w, 0.0, 1.0))
+
+			# Notched occult rune band between outer rings
+			if ring_radii.size() >= 2:
+				var r_out := float(ring_radii[0])
+				var r_in := float(ring_radii[1])
+				if r > r_in and r < r_out:
+					var tick := absf(sin(ang * float(points_n * 3)))
+					var dash := sin(ang * float(points_n * 2) + r * 22.0)
+					if tick > 0.86 or (dash > 0.76 and absf(r - (r_out + r_in) * 0.5) < 0.045):
+						line_mask = maxf(line_mask, 0.82)
+
+			# Star / geometric chord segments
+			for i in points_n:
+				var a_v := verts[i]
+				var b_v := verts[(i + step_k) % points_n]
+				var sd := _point_seg_dist(p, a_v, b_v)
+				line_mask = maxf(line_mask, clampf(1.0 - sd / (line_w * 0.92), 0.0, 1.0))
+
+			# Subtle charred ash disc under the sigil
+			var char_a := 0.0
+			if has_char_bg:
+				var edge := 0.88 + 0.05 * sin(ang * 7.0)
+				char_a = clampf((edge - r) * 3.0, 0.0, 0.42)
+
+			var alpha := clampf(maxf(line_mask, char_a), 0.0, 1.0)
+			var c := Color(
+				lerpf(0.05, base_col.r, line_mask),
+				lerpf(0.04, base_col.g, line_mask),
+				lerpf(0.04, base_col.b, line_mask),
+				alpha
+			)
+			alb.set_pixel(x, y, c)
+			# Forged iron / rune lines slightly metallic & semi-glossy; char is matte
+			var rough := lerpf(0.92, 0.34, line_mask)
+			var metal := lerpf(0.0, 0.65, line_mask)
+			orm.set_pixel(x, y, Color(1.0, rough, metal, alpha))
+			em.set_pixel(x, y, Color(em_col.r * line_mask, em_col.g * line_mask, em_col.b * line_mask, line_mask))
+
+	return {
+		"albedo": ImageTexture.create_from_image(alb),
+		"orm": ImageTexture.create_from_image(orm),
+		"emission": ImageTexture.create_from_image(em),
+	}
+
+
+static func _build_trap_warning_set() -> Dictionary:
+	var sz := 128
+	var alb := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var orm := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var em := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var half := float(sz) * 0.5
+	for y in sz:
+		for x in sz:
+			var dx := (float(x) - half) / half
+			var dy := (float(y) - half) / half
+			var ax := absf(dx)
+			var ay := absf(dy)
+			var box_d := maxf(ax, ay)
+			var border := clampf(1.0 - absf(box_d - 0.84) / 0.055, 0.0, 1.0)
+			# Corner chevron marks pointing inward to warn of floor spikes
+			var corner := 1.0 if (ax > 0.62 and ay > 0.62 and box_d < 0.88 and absf(ax - ay) < 0.08) else 0.0
+			var m := clampf(maxf(border, corner), 0.0, 1.0)
+			alb.set_pixel(x, y, Color(0.28, 0.14, 0.10, m * 0.82))
+			orm.set_pixel(x, y, Color(1.0, 0.78, 0.35, m))
+			em.set_pixel(x, y, Color(0.65 * corner, 0.16 * corner, 0.05 * corner, corner))
+	return {
+		"albedo": ImageTexture.create_from_image(alb),
+		"orm": ImageTexture.create_from_image(orm),
+		"emission": ImageTexture.create_from_image(em),
+	}
+
+
+static func _build_secret_hint_set() -> Dictionary:
+	var sz := 128
+	var alb := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var orm := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var em := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var half := float(sz) * 0.5
+	for y in sz:
+		for x in sz:
+			var dx := (float(x) - half) / half
+			var dy := (float(y) - half) / half
+			# Dragged ash / dried blood smear elongated along -Y (points toward secret wall)
+			var smear := clampf(1.0 - (absf(dx) * 2.8 + absf(dy) * 1.15), 0.0, 1.0)
+			smear *= (0.75 + 0.25 * sin(dy * 16.0 + dx * 11.0))
+			# Single mismatched chevron rune near the forward tip (dy < -0.25)
+			var p := Vector2(dx, dy)
+			var d1 := _point_seg_dist(p, Vector2(-0.24, -0.18), Vector2(0.0, -0.64))
+			var d2 := _point_seg_dist(p, Vector2(0.24, -0.18), Vector2(0.0, -0.64))
+			var d3 := _point_seg_dist(p, Vector2(-0.14, -0.02), Vector2(0.14, -0.02))
+			var rune := clampf(1.0 - minf(minf(d1, d2), d3) / 0.055, 0.0, 1.0)
+			var a := clampf(maxf(smear * 0.72, rune * 0.92), 0.0, 1.0)
+			var c := Color(
+				lerpf(0.16, 0.34, rune),
+				lerpf(0.07, 0.24, rune),
+				lerpf(0.06, 0.44, rune),
+				a
+			)
+			alb.set_pixel(x, y, c)
+			orm.set_pixel(x, y, Color(1.0, lerpf(0.90, 0.42, rune), 0.0, a))
+			em.set_pixel(x, y, Color(0.55 * rune, 0.28 * rune, 0.95 * rune, rune))
+	return {
+		"albedo": ImageTexture.create_from_image(alb),
+		"orm": ImageTexture.create_from_image(orm),
+		"emission": ImageTexture.create_from_image(em),
+	}
+
+
+static func _build_set(kind: int) -> Dictionary:
+	match kind:
+		Kind.FRESH_BLOOD:
+			# Deep wet arterial blood: very low roughness (0.10) catches flickering torch highlights
+			return _build_splat_set(Color(0.36, 0.015, 0.02, 0.94), 17, 0.09, 0.22)
+		Kind.DRIED_BLOOD:
+			# Old environmental rust-brown blood: high matte roughness (0.88-0.94) so it never competes with combat
+			return _build_splat_set(Color(0.19, 0.045, 0.035, 0.84), 29, 0.86, 0.95)
+		Kind.SCORCH:
+			# Matte soot & charred ash blast
+			return _build_splat_set(Color(0.045, 0.04, 0.04, 0.92), 43, 0.90, 0.96)
+		Kind.MELT_SLAG:
+			# Oxidized dark slag with wet glossy inner ring
+			return _build_splat_set(Color(0.11, 0.14, 0.06, 0.90), 61, 0.16, 0.62, Color(0.45, 0.75, 0.15), 0.28)
+		Kind.ARCANE_BURN:
+			# Frost-violet jagged arcane burn star
+			return _build_splat_set(Color(0.10, 0.07, 0.18, 0.92), 79, 0.45, 0.88, Color(0.52, 0.32, 1.0), 0.65, 0.20)
+		Kind.SIGIL_SPAWN:
+			return _build_sigil_set(5, 2, Color(0.24, 0.18, 0.16), Color(0.95, 0.34, 0.08), [0.80, 0.68], 0.036, true)
+		Kind.SIGIL_SHRINE:
+			return _build_sigil_set(8, 3, Color(0.30, 0.26, 0.34), Color(0.82, 0.48, 1.0), [0.84, 0.72, 0.42], 0.032, true)
+		Kind.SIGIL_BOSS:
+			return _build_sigil_set(5, 2, Color(0.32, 0.14, 0.12), Color(1.0, 0.26, 0.06), [0.88, 0.76, 0.50], 0.030, true)
+		Kind.TRAP_WARNING:
+			return _build_trap_warning_set()
+		Kind.SECRET_HINT:
+			return _build_secret_hint_set()
+	return _build_splat_set(Color(0.36, 0.015, 0.02, 0.94), 17, 0.10, 0.24)
