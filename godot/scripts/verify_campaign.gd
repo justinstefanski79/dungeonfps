@@ -48,6 +48,30 @@ func _verify_level_node(main_node: Node, lvl: int) -> void:
 	if not _assert(dungeon.is_walkable_world(dungeon.player_start, false), "player_start not walkable"):
 		return
 
+	# Regression checks: never more than 1 Iron Key/Keycard, never IRON_KEY inside breakables, and multi-sector enemy staging
+	var key_pickups := 0
+	for pk in encounter.pickups:
+		if is_instance_valid(pk) and pk.kind == PickupItem.Kind.IRON_KEY:
+			key_pickups += 1
+	if not _assert(key_pickups <= 1, "Too many IRON_KEY/Keycard pickups (%d) on level %d" % [key_pickups, lvl]):
+		return
+	for u in hazards.urns:
+		if not _assert(u.loot_kind != PickupItem.Kind.IRON_KEY, "Breakable urn/crate must never drop IRON_KEY"):
+			return
+		if dungeon.is_facility_theme():
+			if not _assert(u.is_facility_crate, "Facility level breakables must use industrial crates, not medieval crypt urns"):
+				return
+	var dormant_cnt := 0
+	for e in encounter.enemies:
+		if is_instance_valid(e) and e.state == EnemyBase.State.DORMANT:
+			dormant_cnt += 1
+	if not _assert(dormant_cnt >= encounter.enemies.size() / 2, "Too few dormant enemies on level %d (%d/%d) — check sector_id assignment" % [lvl, dormant_cnt, encounter.enemies.size()]):
+		return
+	if dungeon.gate_pos != Vector3.ZERO:
+		var gp_prompt := dungeon.get_interact_prompt(dungeon.gate_pos, Vector3.FORWARD, false)
+		if not _assert(not gp_prompt.is_empty(), "Missing contextual HUD interact prompt at locked gate on level %d" % lvl):
+			return
+
 	# Surface Facility Levels S0 (-4) through S4 (0): Non-Boss, Power/Keycard + Airlock + Exit Switch
 	if dungeon.is_facility_theme():
 		var meta := DungeonBuilder.get_level_meta(lvl)

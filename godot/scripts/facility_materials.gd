@@ -5,6 +5,61 @@ extends RefCounted
 # Generates tileable 256x256 albedo/normal/roughness/AO textures with patina, rust runoff, and wear once per session.
 
 static var _cache: Dictionary = {}
+static var _macro_noise_tex: ImageTexture = null
+static var _lava_noise_tex: ImageTexture = null
+
+
+static func get_macro_noise_tex() -> ImageTexture:
+	if _macro_noise_tex != null:
+		return _macro_noise_tex
+	var sz := 256
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	for y in sz:
+		for x in sz:
+			var u := float(x) / float(sz)
+			var v := float(y) / float(sz)
+			var r := _fbm_tile(u, v, 4, 17) # macro mottle
+			var g := _fbm_tile(u, v, 12, 83) # fine detail grit
+			var b := _fbm_tile(u, v, 8, 149) # streak / patina variation
+			var a := _fbm_tile(u, v, 6, 227) # damp / soot cloud
+			img.set_pixel(x, y, Color(r, g, b, a))
+	img.generate_mipmaps()
+	_macro_noise_tex = ImageTexture.create_from_image(img)
+	return _macro_noise_tex
+
+
+static func get_lava_noise_tex() -> ImageTexture:
+	if _lava_noise_tex != null:
+		return _lava_noise_tex
+	var sz := 256
+	var heights := PackedFloat32Array()
+	heights.resize(sz * sz)
+	var detail := PackedFloat32Array()
+	detail.resize(sz * sz)
+	for y in sz:
+		for x in sz:
+			var u := float(x) / float(sz)
+			var v := float(y) / float(sz)
+			var qx := _fbm_tile(u, v, 4, 19)
+			var qy := _fbm_tile(u + 0.37, v + 0.19, 4, 67)
+			var f := _fbm_tile(u + qx * 0.24, v + qy * 0.24, 6, 131)
+			var ridge := 1.0 - absf(f * 2.0 - 1.0)
+			heights[y * sz + x] = clampf(pow(ridge, 1.55) * 0.82 + f * 0.26, 0.0, 1.0)
+			detail[y * sz + x] = _fbm_tile(u, v, 10, 211)
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	for y in sz:
+		for x in sz:
+			var h := heights[y * sz + x]
+			var hl := heights[y * sz + ((x - 1 + sz) % sz)]
+			var hr := heights[y * sz + ((x + 1) % sz)]
+			var hu := heights[((y - 1 + sz) % sz) * sz + x]
+			var hd := heights[((y + 1) % sz) * sz + x]
+			var gx := clampf((hl - hr) * 2.4 * 0.5 + 0.5, 0.0, 1.0)
+			var gz := clampf((hu - hd) * 2.4 * 0.5 + 0.5, 0.0, 1.0)
+			img.set_pixel(x, y, Color(h, gx, gz, detail[y * sz + x]))
+	img.generate_mipmaps()
+	_lava_noise_tex = ImageTexture.create_from_image(img)
+	return _lava_noise_tex
 
 
 static func get_material(key: String) -> ShaderMaterial:
@@ -269,6 +324,8 @@ static func _build_material(key: String) -> ShaderMaterial:
 	mat.set_shader_parameter("normal_tex", ImageTexture.create_from_image(nrm))
 	mat.set_shader_parameter("roughness_tex", ImageTexture.create_from_image(rgh))
 	mat.set_shader_parameter("ao_tex", ImageTexture.create_from_image(ao))
+	mat.set_shader_parameter("macro_noise_tex", get_macro_noise_tex())
+	mat.set_shader_parameter("pom_depth", 0.022 if key == "concrete_wall" else (0.018 if key == "steel_panel" else 0.012))
 	mat.set_shader_parameter("uv_scale", 0.30 if key == "hazard_floor" else 0.25)
 	mat.set_shader_parameter("albedo_tint", Color.WHITE)
 	mat.set_shader_parameter("albedo_boost", 1.0)

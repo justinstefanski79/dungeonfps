@@ -164,8 +164,9 @@ func _init() -> void:
 					continue
 				var fh: float = float(fc["fh"])
 				var ch: float = maxf(fh + 3.8, float(fc["ch"]))
-				var sw_cell := {"x": sw.x, "z": sw.y, "t": DungeonBuilder.CellType.SECRET_WALL, "fh": fh, "ch": ch, "sid": 0, "wm": wm, "fm": fm, "cm": DungeonBuilder.MatId.DARK_SLATE}
-				var alc_cell := {"x": alc.x, "z": alc.y, "t": DungeonBuilder.CellType.FLOOR, "fh": fh, "ch": ch, "sid": 0, "wm": wm, "fm": fm, "cm": DungeonBuilder.MatId.DARK_SLATE}
+				var sec_sid: int = maxi(1, int(fc.get("sid", 2)))
+				var sw_cell := {"x": sw.x, "z": sw.y, "t": DungeonBuilder.CellType.SECRET_WALL, "fh": fh, "ch": ch, "sid": sec_sid, "wm": wm, "fm": fm, "cm": DungeonBuilder.MatId.DARK_SLATE}
+				var alc_cell := {"x": alc.x, "z": alc.y, "t": DungeonBuilder.CellType.FLOOR, "fh": fh, "ch": ch, "sid": sec_sid, "wm": wm, "fm": fm, "cm": DungeonBuilder.MatId.DARK_SLATE}
 				data["cells"].append(sw_cell)
 				data["cells"].append(alc_cell)
 				cell_map[sw] = sw_cell
@@ -206,20 +207,27 @@ func _init() -> void:
 		# Ensure rich sustain loop: 10 breakable urns, 4 spike traps, generous pickups, and target enemy count
 		var rng := RandomNumberGenerator.new()
 		rng.seed = int(spec["seed"]) + 777
-		var pick_floor := func() -> Array:
+		var pick_floor_info := func() -> Dictionary:
 			for _tries in 40:
 				var fc: Dictionary = floor_cells[rng.randi() % floor_cells.size()]
 				var wp := Vector3((int(fc["x"]) + 0.5) * cs, float(fc["fh"]), (int(fc["z"]) + 0.5) * cs)
-				if wp.distance_to(pstart) > 10.0:
-					return [snappedf(wp.x, 0.01), snappedf(wp.y, 0.01), snappedf(wp.z, 0.01)]
-			return [snappedf(pstart.x, 0.01), snappedf(pstart.y, 0.01), snappedf(pstart.z, 0.01)]
+				var fsid: int = int(fc.get("sid", 1))
+				if wp.distance_to(pstart) > 10.0 and fsid > 0:
+					return {"pos": [snappedf(wp.x, 0.01), snappedf(wp.y, 0.01), snappedf(wp.z, 0.01)], "sid": fsid}
+			return {"pos": [snappedf(pstart.x, 0.01), snappedf(pstart.y, 0.01), snappedf(pstart.z, 0.01)], "sid": 1}
+		var pick_floor := func() -> Array:
+			return pick_floor_info.call()["pos"]
 
+		# Sanitize any legacy loot/kind == 0 (IRON_KEY) so only the single curated key_pos grants keys
+		for u_it in data["urn_spawns"]:
+			if u_it is Dictionary and int(u_it.get("loot", 0)) == PickupItem.Kind.IRON_KEY:
+				u_it["loot"] = PickupItem.Kind.AMMO
 		while data["urn_spawns"].size() < 10:
-			data["urn_spawns"].append({"pos": pick_floor.call(), "loot": data["urn_spawns"].size() % 3})
+			data["urn_spawns"].append({"pos": pick_floor.call(), "loot": 1 + (data["urn_spawns"].size() % 3)})
 		while data["trap_spawns"].size() < 4:
 			data["trap_spawns"].append(pick_floor.call())
 		while data["pickup_spawns"].size() < 14:
-			data["pickup_spawns"].append({"kind": data["pickup_spawns"].size() % 3, "pos": pick_floor.call()})
+			data["pickup_spawns"].append({"kind": 1 + (data["pickup_spawns"].size() % 3), "pos": pick_floor.call()})
 
 		var enemy_pool := [
 			EnemyBase.Archetype.SKELETON_WARRIOR,
@@ -229,15 +237,27 @@ func _init() -> void:
 			EnemyBase.Archetype.FLOATING_IMP,
 			EnemyBase.Archetype.ASHEN_ACOLYTE,
 		]
+		# Guarantee all 6 regular archetypes are represented on Level 1 (plus boss = 7)
+		if lv == 1:
+			var seen_a := {}
+			for es in data["enemy_spawns"]:
+				seen_a[int(es["arch"])] = true
+			for req_a in enemy_pool:
+				if not seen_a.has(req_a):
+					var fi: Dictionary = pick_floor_info.call()
+					data["enemy_spawns"].append({"arch": req_a, "pos": fi["pos"], "sid": int(fi["sid"])})
 		var target_en: int = int(spec["target_enemies"])
 		while data["enemy_spawns"].size() < target_en:
-			data["enemy_spawns"].append({"arch": enemy_pool[rng.randi() % enemy_pool.size()], "pos": pick_floor.call(), "sid": 0})
+			var fi2: Dictionary = pick_floor_info.call()
+			data["enemy_spawns"].append({"arch": enemy_pool[rng.randi() % enemy_pool.size()], "pos": fi2["pos"], "sid": int(fi2["sid"])})
 		if data["enemy_spawns"].size() > target_en + 4:
 			data["enemy_spawns"].resize(target_en + 4)
 
 		# Level-specific spatial twists: L2 shallow water, L3 furnace vents, L4 jump pads, L5 combined vents + jump pads
 		var wz_out: Array = []
 		var fv_out: Array = []
+		if lv < 4:
+			data["jump_pads"] = []
 		if lv == 2:
 			for _w in 2:
 				var fc: Dictionary = floor_cells[rng.randi() % floor_cells.size()]
@@ -329,8 +349,9 @@ func _init() -> void:
 					continue
 				var fh: float = float(fc["fh"])
 				var ch: float = maxf(fh + 3.8, float(fc["ch"]))
-				var sw_c := {"x": sw.x, "z": sw.y, "t": DungeonBuilder.CellType.SECRET_WALL, "fh": fh, "ch": ch, "sid": 0, "wm": DungeonBuilder.MatId.STEEL_PANEL, "fm": DungeonBuilder.MatId.HAZARD_FLOOR, "cm": DungeonBuilder.MatId.STEEL_PANEL}
-				var alc_c := {"x": alc.x, "z": alc.y, "t": DungeonBuilder.CellType.FLOOR, "fh": fh, "ch": ch, "sid": 0, "wm": DungeonBuilder.MatId.STEEL_PANEL, "fm": DungeonBuilder.MatId.HAZARD_FLOOR, "cm": DungeonBuilder.MatId.STEEL_PANEL}
+				var s_sec_sid: int = maxi(1, int(fc.get("sid", 2)))
+				var sw_c := {"x": sw.x, "z": sw.y, "t": DungeonBuilder.CellType.SECRET_WALL, "fh": fh, "ch": ch, "sid": s_sec_sid, "wm": DungeonBuilder.MatId.STEEL_PANEL, "fm": DungeonBuilder.MatId.HAZARD_FLOOR, "cm": DungeonBuilder.MatId.STEEL_PANEL}
+				var alc_c := {"x": alc.x, "z": alc.y, "t": DungeonBuilder.CellType.FLOOR, "fh": fh, "ch": ch, "sid": s_sec_sid, "wm": DungeonBuilder.MatId.STEEL_PANEL, "fm": DungeonBuilder.MatId.HAZARD_FLOOR, "cm": DungeonBuilder.MatId.STEEL_PANEL}
 				sdata["cells"].append(sw_c)
 				sdata["cells"].append(alc_c)
 				scell_map[sw] = sw_c
@@ -355,18 +376,26 @@ func _init() -> void:
 
 		var srng := RandomNumberGenerator.new()
 		srng.seed = int(sspec["seed"]) + 333
-		var pick_sfloor := func() -> Array:
+		var pick_sfloor_info := func() -> Dictionary:
 			for _tries in 40:
 				var fc: Dictionary = sfloor_cells[srng.randi() % sfloor_cells.size()]
 				var wp := Vector3((int(fc["x"]) + 0.5) * cs, float(fc["fh"]), (int(fc["z"]) + 0.5) * cs)
-				if wp.distance_to(spstart) > 10.0:
-					return [snappedf(wp.x, 0.01), snappedf(wp.y, 0.01), snappedf(wp.z, 0.01)]
-			return [snappedf(spstart.x, 0.01), snappedf(spstart.y, 0.01), snappedf(spstart.z, 0.01)]
+				var fsid: int = int(fc.get("sid", 1))
+				if wp.distance_to(spstart) > 10.0 and fsid > 0:
+					return {"pos": [snappedf(wp.x, 0.01), snappedf(wp.y, 0.01), snappedf(wp.z, 0.01)], "sid": fsid}
+			return {"pos": [snappedf(spstart.x, 0.01), snappedf(spstart.y, 0.01), snappedf(spstart.z, 0.01)], "sid": 1}
+		var pick_sfloor := func() -> Array:
+			return pick_sfloor_info.call()["pos"]
 
+		# Surface facilities should not have arcane jump pads or accidental IRON_KEY urn loot
+		sdata["jump_pads"] = []
+		for su in sdata["urn_spawns"]:
+			if su is Dictionary and int(su.get("loot", 0)) == PickupItem.Kind.IRON_KEY:
+				su["loot"] = PickupItem.Kind.AMMO
 		while sdata["urn_spawns"].size() < 8:
-			sdata["urn_spawns"].append({"pos": pick_sfloor.call(), "loot": sdata["urn_spawns"].size() % 3})
+			sdata["urn_spawns"].append({"pos": pick_sfloor.call(), "loot": 1 + (sdata["urn_spawns"].size() % 3)})
 		while sdata["pickup_spawns"].size() < 12:
-			sdata["pickup_spawns"].append({"kind": sdata["pickup_spawns"].size() % 3, "pos": pick_sfloor.call()})
+			sdata["pickup_spawns"].append({"kind": 1 + (sdata["pickup_spawns"].size() % 3), "pos": pick_sfloor.call()})
 
 		var s_epool := [
 			EnemyBase.Archetype.SKELETON_WARRIOR,
@@ -377,7 +406,8 @@ func _init() -> void:
 		]
 		var target_sen: int = int(sspec["target_enemies"])
 		while sdata["enemy_spawns"].size() < target_sen:
-			sdata["enemy_spawns"].append({"arch": s_epool[srng.randi() % s_epool.size()], "pos": pick_sfloor.call(), "sid": 0})
+			var sfi: Dictionary = pick_sfloor_info.call()
+			sdata["enemy_spawns"].append({"arch": s_epool[srng.randi() % s_epool.size()], "pos": sfi["pos"], "sid": int(sfi["sid"])})
 		if sdata["enemy_spawns"].size() > target_sen + 3:
 			sdata["enemy_spawns"].resize(target_sen + 3)
 

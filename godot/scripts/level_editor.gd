@@ -56,6 +56,8 @@ var _hover_cell := Vector2i(-1, -1)
 var _tool_kind: String = "cell" # "cell", "entity", "erase"
 var _tool_id: String = "floor"
 var _brush_mode: String = "1x1" # "1x1", "3x3", "rect", "room"
+var _sector_id: int = 0
+var _door_requires_power: bool = false
 var _tool_rot: int = 0 # 0=N, 1=E, 2=S, 3=W
 var _floor_h: float = 0.0
 var _ceil_h: float = 4.2
@@ -287,6 +289,7 @@ func _build_editor_ui() -> void:
 	add_top_btn.call("Random Build", _on_random_build_pressed, Color(0.56, 0.86, 1.0))
 	add_top_btn.call("Load / Template", _on_open_load_popup)
 	add_top_btn.call("Save", _on_save_pressed, Color(0.55, 0.95, 0.62))
+	add_top_btn.call("Validate", _on_validate_pressed, Color(0.62, 0.88, 1.0))
 	add_top_btn.call("Undo", _undo)
 
 	var spacer := Control.new()
@@ -357,6 +360,28 @@ func _build_editor_ui() -> void:
 		brush_row.add_child(bb)
 		_brush_buttons[bkey] = bb
 	_select_brush("1x1")
+
+	# Sector ID Painter (SID 0-6) & Trigger Wiring (Power-Linked Door)
+	var trig_row := HBoxContainer.new()
+	trig_row.add_theme_constant_override("separation", 6)
+	lv.add_child(trig_row)
+	var sid_lbl := Label.new()
+	sid_lbl.text = "Sector:"
+	trig_row.add_child(sid_lbl)
+	var sid_spin := SpinBox.new()
+	sid_spin.min_value = 0
+	sid_spin.max_value = 6
+	sid_spin.step = 1
+	sid_spin.value = _sector_id
+	sid_spin.tooltip_text = "Encounter sector ID painted onto cells & placed enemies (0=Start, 1-5=Progression, 6=Boss)"
+	sid_spin.value_changed.connect(func(v: float): _sector_id = int(v))
+	trig_row.add_child(sid_spin)
+	var pwr_chk := CheckButton.new()
+	pwr_chk.text = "Pwr Door"
+	pwr_chk.tooltip_text = "Link newly placed doors to Generator Power Switch"
+	pwr_chk.button_pressed = _door_requires_power
+	pwr_chk.toggled.connect(func(on: bool): _door_requires_power = on)
+	trig_row.add_child(pwr_chk)
 
 	# Wall & Floor material dropdowns
 	var mat_grid := GridContainer.new()
@@ -689,7 +714,7 @@ func _on_save_pressed() -> void:
 	var fname := LevelStorage.sanitize_filename(title)
 	if LevelStorage.save_level(fname, map_data):
 		current_filename = fname
-		_show_toast("Saved godot/levels/" + fname, 2.8)
+		_show_toast("Saved user://levels/" + fname, 2.8)
 	else:
 		_show_toast("Save failed!", 2.5)
 
@@ -700,7 +725,7 @@ func _on_open_load_popup() -> void:
 
 	var saved := LevelStorage.list_levels()
 	var h1 := Label.new()
-	h1.text = "Saved Custom Levels (godot/levels/):"
+	h1.text = "Saved Custom Levels (user://levels/ & built-in):"
 	h1.add_theme_color_override("font_color", Color(0.65, 0.92, 0.72))
 	_load_list_box.add_child(h1)
 
@@ -761,6 +786,72 @@ func _load_campaign_template(lvl: int) -> void:
 	_rebuild_world()
 	_focus_camera_on_start()
 	_show_toast("Loaded campaign template for editing!")
+
+
+static func validate_map(data: Dictionary) -> Array[String]:
+	var warnings: Array[String] = []
+	var cells_arr: Array = data.get("cells", [])
+	if cells_arr.is_empty():
+		warnings.append("Map has zero painted floor cells.")
+		return warnings
+
+	var cell_map: Dictionary = {}
+	var has_locked_gate := false
+	for ce in cells_arr:
+		var gx := int(ce.get("x", ce.get("gx", -1)))
+		var gz := int(ce.get("z", ce.get("gz", -1)))
+		var ct := int(ce.get("t", DungeonBuilder.CellType.FLOOR))
+		cell_map["%d,%d" % [gx, gz]] = ct
+		if ct == DungeonBuilder.CellType.LOCKED_GATE:
+			has_locked_gate = true
+
+	var ps := DungeonBuilder._arr_to_vec3(data.get("player_start", [0, 0, 0]))
+	if ps == Vector3.ZERO:
+		warnings.append("Missing Player Start position.")
+	else:
+		var pgx := int(floor(ps.x / DungeonBuilder.CELL_SIZE))
+		var pgz := int(floor(ps.z / DungeonBuilder.CELL_SIZE))
+		if not cell_map.has("%d,%d" % [pgx, pgz]):
+			warnings.append("Player Start lies inside a solid wall cell (%d, %d)." % [pgx, pgz])
+
+	var key_p := DungeonBuilder._arr_to_vec3(data.get("key_pos", [0, 0, 0]))
+	if has_locked_gate and key_p == Vector3.ZERO:
+		warnings.append("Map has a Locked Gate but no Iron Key / Security Keycard.")
+
+	var enemies_arr: Array = data.get("enemy_spawns", data.get("enemies", []))
+	if enemies_arr.is_empty():
+		warnings.append("No enemies placed on map.")
+	else:
+		var stuck_e := 0
+		for e in enemies_arr:
+			var ep := DungeonBuilder._arr_to_vec3(e.get("pos", [0, 0, 0]))
+			var egx := int(floor(ep.x / DungeonBuilder.CELL_SIZE))
+			var egz := int(floor(ep.z / DungeonBuilder.CELL_SIZE))
+			if not cell_map.has("%d,%d" % [egx, egz]):
+				stuck_e += 1
+		if stuck_e > 0:
+			warnings.append("%d enemy spawn(s) sit inside solid walls." % stuck_e)
+
+	var extra_keys := 0
+	for pk in data.get("pickup_spawns", data.get("pickups", [])):
+		if int(pk.get("kind", -1)) == PickupItem.Kind.IRON_KEY:
+			extra_keys += 1
+	if extra_keys > 1:
+		warnings.append("Found %d extra Iron Key pickups (should be <= 1)." % extra_keys)
+
+	var exit_p := DungeonBuilder._arr_to_vec3(data.get("exit_pos", [0, 0, 0]))
+	if String(data.get("theme", "dungeon")) == "facility" and exit_p == Vector3.ZERO:
+		warnings.append("Facility map missing Exit Lift switch.")
+
+	return warnings
+
+
+func _on_validate_pressed() -> void:
+	var warns := validate_map(map_data)
+	if warns.is_empty():
+		_show_toast("MAP VALIDATION PASS — Ready to Play!", 3.2)
+	else:
+		_show_toast("LINTER (%d): %s" % [warns.size(), " | ".join(warns)], 5.0)
 
 
 func _on_test_play_pressed() -> void:
@@ -984,13 +1075,15 @@ func _make_cell_entry(gx: int, gz: int) -> Dictionary:
 			ctype = st_types[_tool_rot % 4]
 	var entry := {
 		"x": gx, "z": gz, "t": ctype,
-		"fh": fh, "ch": ch, "sid": 0,
+		"fh": fh, "ch": ch, "sid": _sector_id,
 		"wm": _wall_mat, "fm": _floor_mat, "cm": cm,
 	}
 	if sky:
 		entry["sky"] = true
 	if _tool_id in ["door", "locked_gate", "window"]:
 		entry["rot"] = _tool_rot % 4
+	if _tool_id == "door" and _door_requires_power:
+		entry["req_power"] = true
 	return entry
 
 
@@ -1112,7 +1205,7 @@ func _apply_tool_at(gx: int, gz: int, force_erase: bool = false) -> void:
 		map_data["weapon_spawns"].append({"wid": wid, "pos": pos_arr})
 	elif _tool_id.begins_with("en_"):
 		var arch := int(_tool_id.substr(3))
-		map_data["enemy_spawns"].append({"arch": arch, "pos": pos_arr, "sid": 0})
+		map_data["enemy_spawns"].append({"arch": arch, "pos": pos_arr, "sid": _sector_id})
 	elif _tool_id.begins_with("boss_"):
 		var bid := _tool_id.substr(5)
 		for bp in BOSS_PRESETS:

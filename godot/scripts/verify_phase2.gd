@@ -269,8 +269,16 @@ func _run_checks(main_node: Node) -> void:
 	if not _assert(AudioServer.get_bus_effect_count(0) == 2,
 		"Master bus should have exactly 2 effects (Compressor + Limiter), got " + str(AudioServer.get_bus_effect_count(0))):
 		return
-	if not _assert(AudioServer.get_bus_index("SFX") != -1 and AudioServer.get_bus_index("Music") != -1 and AudioServer.get_bus_index("Ambient") != -1,
-		"SFX, Music, and Ambient buses must be registered"):
+	if not _assert(AudioServer.get_bus_index("SFX") != -1 and AudioServer.get_bus_index("SFX_Occluded") != -1 and AudioServer.get_bus_index("Music") != -1 and AudioServer.get_bus_index("Ambient") != -1,
+		"SFX, SFX_Occluded, Music, and Ambient buses must be registered"):
+		return
+	AmbientAudio.update_reverb_for_environment(true, true)
+	AmbientAudio.update_reverb_for_environment(false, false)
+	if not _assert(FacilityMaterials.get_macro_noise_tex() != null and FacilityMaterials.get_lava_noise_tex() != null,
+		"Baked macro_noise_tex and lava_noise_tex must initialize cleanly"):
+		return
+	if not _assert(player.viewmodel != null and player.viewmodel._vm_pivot != null and player.viewmodel._vm_pivot.scale.x < 0.25,
+		"WeaponViewmodel must use anti-clip near-space scaling inside player capsule"):
 		return
 	var amb_test := AmbientAudio.new()
 	amb_test._ensure_streams_baked()
@@ -309,7 +317,120 @@ func _run_checks(main_node: Node) -> void:
 		"Missing open-source audio attribution file res://assets/audio/LICENSES.md"):
 		return
 
-	print("PHASE 2+3 VERIFICATION PASS | GLBs: 24 | Archetypes: 7 | Enemies: %d | Pickups: %d | Weapons: 7 | Urns: %d | Traps: %d | DecalsCap: %d | AudioBuses: %d | ExtSFX: %d+%d | IronKey+Gate: OK | BossVictory: OK" % [
-		encounter.total_enemies, encounter.pickups.size(), hazards.urns.size(), hazards.spike_traps.size(), combat._decals.size(), AudioServer.bus_count, CombatAudio._cached_external.size(), AmbientAudio._external_footsteps.size() + 1
+	# 8. Phase 3 Studio Polish checks: NavMesh, 7 RMB Alt-Fires, Mace Parry, Bone Headshots, Shaders, Fog-of-War
+	var nav_reg := dungeon.get_node_or_null("DungeonNavRegion") as NavigationRegion3D
+	if not _assert(nav_reg != null and nav_reg.navigation_mesh != null and nav_reg.navigation_mesh.get_polygon_count() > 0,
+		"DungeonNavRegion must bake > 0 navigation polygons"):
+		return
+
+	# Check Crypt Hound bone-tracked headshot
+	var hound_sample: EnemyBase = null
+	for e in encounter.enemies:
+		if e.archetype == EnemyBase.Archetype.CRYPT_HOUND:
+			hound_sample = e
+			break
+	if not _assert(hound_sample != null and hound_sample.is_headshot_pos(hound_sample._get_head_world_pos()),
+		"Crypt Hound bone-tracked headshot detector failed"):
+		return
+
+	# Reset victory flag temporarily to exercise all 7 weapon RMB alt-fires
+	player.victory = false
+	for wid in PlayerExplorer.WEAPON_COUNT:
+		player.unlock_weapon(wid)
+		player.select_weapon(wid)
+		player._fire_cd = 0.0
+		player._alt_cd = 0.0
+		if player.is_reloading():
+			player._finish_reload()
+		if PlayerExplorer.WEAPON_MAG_SIZE[wid] > 0:
+			player.mag_ammo[wid] = PlayerExplorer.WEAPON_MAG_SIZE[wid]
+			player.ammo[wid] = maxi(int(player.ammo[wid]), 40)
+		var fired_alt := player.try_alt_fire()
+		if not _assert(fired_alt, "Weapon %d RMB alt-fire failed" % wid):
+			return
+		if wid == PlayerExplorer.WeaponId.MACE:
+			if not _assert(player.is_parrying(), "Mace RMB alt-fire did not activate Iron Parry window"):
+				return
+			player._parry_timer = 0.0
+		elif wid in [PlayerExplorer.WeaponId.REVOLVER, PlayerExplorer.WeaponId.CROSSBOW, PlayerExplorer.WeaponId.MACHINEGUN]:
+			if not _assert(player.is_ads_active(), "Weapon %d RMB did not activate ADS precision zoom" % wid):
+				return
+			player._ads_active = false
+			player._ads_blend = 0.0
+
+	# Check water & HUD vignette shaders load cleanly
+	if not _assert(load("res://assets/shaders/water_surface.gdshader") != null and load("res://assets/shaders/hud_vignette.gdshader") != null,
+		"water_surface.gdshader and hud_vignette.gdshader must load cleanly"):
+		return
+
+	# Check Fog-of-War minimap cell discovery
+	hud._minimap.reveal_around(player.global_position)
+	if not _assert(hud.get_explored_cell_count() > 10, "Fog-of-War minimap did not reveal cells around player"):
+		return
+
+	# 9. Phase 4 checks: Surface Footsteps, Elemental Oil Ignition, Occult Veil Lantern, 4-Tab Menu & Diorama Cam
+	if not _assert(AmbientAudio._surface_streams.has("water_step") and AmbientAudio._surface_streams.has("steel_step"),
+		"AmbientAudio missing water_step / steel_step surface streams"):
+		return
+	if not _assert(dungeon.get_surface_type_at(player.global_position) == "stone",
+		"Expected 'stone' surface type at L1 player start"):
+		return
+	if not _assert(combat._oil_slicks.size() >= 1 and combat.ignite_oil_near(combat._oil_slicks[0].origin, 2.0) >= 1,
+		"Elemental oil slick spawn + ignition failed"):
+		return
+	if not _assert(dungeon.update_veil_lantern(dungeon.secret_pos + Vector3(2.0, 0.0, 0.0), true, 0.5) > 0.1,
+		"Occult Veil Lantern failed to reveal secret wall runes"):
+		return
+	if not _assert(menu._tabs != null and menu._tabs.get_tab_count() == 4 and main_node._title_cam != null,
+		"4-tab Studio Settings menu or Title Diorama camera missing"):
+		return
+
+	# 10. Phase 5 checks: Heat-Shimmer shader, Momentum Meter, Cryo Freeze-Shatter, S/A/B/C Rank, Keybind Actions
+	if not _assert(load("res://assets/shaders/heat_shimmer.gdshader") != null,
+		"heat_shimmer.gdshader must load cleanly"):
+		return
+	player.add_momentum(95.0, PlayerExplorer.WeaponId.REVOLVER)
+	if not _assert(player.get_momentum_tier() == 4 and player.get_reload_speed_mult() > 1.25,
+		"Blood & Ash Momentum Meter failed to reach HELLFIRE tier / reload boost"):
+		return
+	var rank_s := hud.compute_level_rank(encounter.total_enemies, encounter.total_enemies, true)
+	if not _assert(rank_s == "S", "Expected Rank S for 100%% kills + secret + fast par time, got " + rank_s):
+		return
+	MenuUI.ensure_rebindable_actions()
+	if not _assert(InputMap.has_action("interact") and InputMap.has_action("lantern") and menu._rebind_buttons.size() == MenuUI.REBIND_ACTIONS.size(),
+		"Rebindable InputMap actions missing"):
+		return
+	var cryo_test_e: EnemyBase = encounter.enemies[1]
+	cryo_test_e.apply_freeze(4.0)
+	if not _assert(cryo_test_e.is_frozen(), "Enemy Cryo freeze state failed to activate"):
+		return
+
+	# 11. Phase 7 checks: Locational hit zones (head/torso/glance/legs), Closed-door BFS, Articulated weapons & Crucible Arena
+	var c_pos := cryo_test_e.global_position
+	var torso_pt := c_pos + Vector3(0.0, 1.05, 0.45)
+	var glance_pt := c_pos + Vector3(float(cryo_test_e._cfg.radius) * 0.85, 1.05, 0.0)
+	if not _assert(
+		cryo_test_e.resolve_hit_zone(cryo_test_e._get_head_world_pos(), Vector3.FORWARD) == "head"
+		and cryo_test_e.resolve_hit_zone(torso_pt, Vector3.FORWARD) == "torso"
+		and cryo_test_e.resolve_hit_zone(glance_pt, Vector3.FORWARD) == "glance"
+		and cryo_test_e.resolve_hit_zone(c_pos + Vector3(0, 0.25, 0), Vector3.FORWARD) == "legs",
+		"Locational hit-zone resolver failed head/torso/glance/legs check"):
+		return
+	if not _assert(dungeon.is_pos_reachable_open(player.global_position, player.global_position),
+		"DungeonBuilder.is_pos_reachable_open failed self-cell check"):
+		return
+	if not _assert(player.viewmodel._rev_cyl != null and player.viewmodel._xbow_bolt != null and player.viewmodel._mg_heat_mat != null and player.viewmodel._staff_ring != null,
+		"Articulated weapon sub-parts missing on WeaponViewmodel"):
+		return
+	var db_cruc := DungeonBuilder.new()
+	root.add_child(db_cruc)
+	db_cruc.build_crucible_arena()
+	var cnav := db_cruc.get_node_or_null("DungeonNavRegion") as NavigationRegion3D
+	if not _assert(cnav != null and cnav.navigation_mesh.get_polygon_count() > 20, "Crucible Arena NavMesh failed to bake"):
+		return
+	db_cruc.queue_free()
+
+	print("PHASE 2+3+4+5+6+7 VERIFICATION PASS | GLBs: 24 | Archetypes: 7 | Enemies: %d | NavPolys: %d | CrucibleNav: %d | AltFires: 7 | FoWCells: %d | Rank: %s | Keybinds: %d | BossVictory: OK" % [
+		encounter.total_enemies, nav_reg.navigation_mesh.get_polygon_count(), cnav.navigation_mesh.get_polygon_count(), hud.get_explored_cell_count(), rank_s, menu._rebind_buttons.size()
 	])
 	quit(0)

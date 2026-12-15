@@ -5,6 +5,7 @@ signal enemy_hit_confirmed(is_kill: bool, is_crit: bool)
 
 const MAX_DECALS := 100
 const MAX_GIBS := 64
+const MAX_CASINGS := 32
 
 var player: PlayerExplorer
 var combat_audio: CombatAudio
@@ -12,13 +13,42 @@ var encounter_manager: Node
 
 var _decals: Array[Decal] = []
 var _gibs: Array[Dictionary] = []
+var _casings: Array[Dictionary] = []
 var _tracers: Array[Dictionary] = []
 var _shockwaves: Array[Dictionary] = []
 var _magma_pools: Array[Dictionary] = []
+var _oil_slicks: Array[Dictionary] = []
+var _singularities: Array[Dictionary] = []
+var _active_mortars: Array[Projectile] = []
 var _hitstop_active: bool = false
+var last_hit_was_glance: bool = false
+
+# Shared cached VFX meshes & materials to avoid per-shot GPU resource allocation churn
+var _shared_particle_tex: ImageTexture = null
+var _shared_casing_mesh: CylinderMesh = null
+var _shared_brass_mat: StandardMaterial3D = null
+var _shared_hull_mat: StandardMaterial3D = null
+var _shared_tracer_mesh: BoxMesh = null
 
 
 func _ready() -> void:
+	_shared_particle_tex = TorchFX.create_soft_particle_tex()
+	_shared_casing_mesh = CylinderMesh.new()
+	_shared_casing_mesh.top_radius = 0.011
+	_shared_casing_mesh.bottom_radius = 0.011
+	_shared_casing_mesh.height = 0.045
+	_shared_casing_mesh.radial_segments = 6
+	_shared_brass_mat = StandardMaterial3D.new()
+	_shared_brass_mat.albedo_color = Color(0.88, 0.68, 0.24)
+	_shared_brass_mat.metallic = 0.90
+	_shared_brass_mat.roughness = 0.26
+	_shared_hull_mat = StandardMaterial3D.new()
+	_shared_hull_mat.albedo_color = Color(0.76, 0.14, 0.12)
+	_shared_hull_mat.metallic = 0.22
+	_shared_hull_mat.roughness = 0.42
+	_shared_tracer_mesh = BoxMesh.new()
+	_shared_tracer_mesh.size = Vector3(0.018, 0.018, 1.0)
+
 	# Pre-warm procedural PBR combat decal sets (albedo + ORM roughness + emission)
 	for k in [
 		DecalLibrary.Kind.FRESH_BLOOD,
@@ -27,6 +57,61 @@ func _ready() -> void:
 		DecalLibrary.Kind.ARCANE_BURN,
 	]:
 		DecalLibrary.get_set(k)
+
+
+func _alert_nearby_enemies(origin: Vector3, radius: float = 16.0) -> void:
+	if encounter_manager == null or not encounter_manager.has_method("alert_near"):
+		return
+	encounter_manager.alert_near(origin, radius)
+
+
+func spawn_shell_casing(is_shotgun_hull: bool = false) -> void:
+	if DisplayServer.get_name() == "headless" or player == null or player.camera == null:
+		return
+	var mi := MeshInstance3D.new()
+	mi.mesh = _shared_casing_mesh
+	mi.material_override = _shared_hull_mat if is_shotgun_hull else _shared_brass_mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if is_shotgun_hull:
+		mi.scale = Vector3(1.55, 1.35, 1.55)
+	add_child(mi)
+	var cam_xf := player.camera.global_transform
+	var right := cam_xf.basis.x.normalized()
+	var up := cam_xf.basis.y.normalized()
+	var fwd := -cam_xf.basis.z.normalized()
+	var spawn_p := cam_xf.origin + right * 0.22 + up * -0.14 + fwd * 0.42
+	mi.global_position = spawn_p
+	var floor_y := player.global_position.y + 0.02
+	var vel := right * randf_range(2.2, 3.8) + up * randf_range(1.2, 2.4) - fwd * randf_range(0.3, 1.1) + player.velocity * 0.35
+	var spin := Vector3(randf_range(-18, 18), randf_range(-18, 18), randf_range(-18, 18))
+	_casings.append({"node": mi, "vel": vel, "spin": spin, "floor_y": floor_y, "ttl": 5.5, "clinked": false})
+	while _casings.size() > MAX_CASINGS:
+		var old: Dictionary = _casings.pop_front()
+		if is_instance_valid(old.node):
+			old.node.queue_free()
+
+
+func handle_player_alt_fire(weapon_idx: int, origin: Vector3, forward: Vector3) -> void:
+	match weapon_idx:
+		PlayerExplorer.WeaponId.MACE:
+			# Immediate parry sweep check on nearby incoming enemy projectiles
+			for ch in get_children():
+				if ch is Projectile and not ch.from_player and not ch.is_parried:
+					var to_p: Vector3 = ch.global_position - origin
+					if to_p.length() <= 3.3 and forward.dot(to_p.normalized()) > 0.15:
+						ch.deflect_by_player(forward)
+						if player:
+							player.notify_parry_success()
+						break
+		PlayerExplorer.WeaponId.REVOLVER, PlayerExplorer.WeaponId.CROSSBOW, PlayerExplorer.WeaponId.MACHINEGUN:
+			# ADS zoom weapons handle RMB as hold-to-aim in PlayerExplorer (no rapid alt-fire dump)
+			pass
+		PlayerExplorer.WeaponId.SHOTGUN:
+			_fire_shotgun(origin, forward, true)
+		PlayerExplorer.WeaponId.MORTAR:
+			_detonate_active_mortars()
+		PlayerExplorer.WeaponId.ASTRAL_STAFF:
+			_fire_astral_singularity(origin, forward)
 
 
 func handle_player_weapon_fire(weapon_idx: int, origin: Vector3, forward: Vector3) -> void:
@@ -60,64 +145,90 @@ func _trigger_hitstop(dur: float = 0.032) -> void:
 
 
 func _hit_collider(col: Object, dmg: float, knock: Vector3, hit_pos: Vector3,
-		guard_break: bool = false, burn_dps: float = 0.0, burn_dur: float = 0.0, force_death: int = -1) -> Dictionary:
+		guard_break: bool = false, burn_dps: float = 0.0, burn_dur: float = 0.0, force_death: int = -1, ads_precision: bool = false) -> Dictionary:
+	last_hit_was_glance = false
 	if col == null:
-		return {"hit": false, "killed": false, "crit": false}
+		return {"hit": false, "killed": false, "crit": false, "glance": false}
 	if col.has_meta("projectile_owner"):
 		var pr_owner = col.get_meta("projectile_owner")
 		if is_instance_valid(pr_owner) and pr_owner.has_method("take_damage"):
 			var k: bool = pr_owner.take_damage(dmg, knock, hit_pos)
-			return {"hit": true, "killed": k, "crit": false}
+			return {"hit": true, "killed": k, "crit": false, "glance": false}
 	if col.has_method("take_damage"):
-		var is_crit := false
-		if col.has_method("is_headshot_pos"):
-			is_crit = col.is_headshot_pos(hit_pos)
+		var zone := "torso"
+		if col.has_method("resolve_hit_zone"):
+			zone = String(col.resolve_hit_zone(hit_pos, knock))
+		elif col.has_method("is_headshot_pos") and col.is_headshot_pos(hit_pos):
+			zone = "head"
+		var is_crit := (zone == "head")
+		var is_glance := (zone == "glance")
+		last_hit_was_glance = is_glance
+		if is_crit and ads_precision:
+			dmg *= 1.125 # Precision ADS skull-shot bonus (+12.5% on top of 2.0x headshot = 2.25x)
 		if guard_break and col.has_method("break_guard"):
 			col.break_guard()
 		var killed: bool = col.take_damage(dmg, knock, hit_pos, force_death)
 		if not killed and burn_dps > 0.0 and burn_dur > 0.0 and col.has_method("apply_burn"):
 			col.apply_burn(burn_dps, burn_dur)
-		return {"hit": true, "killed": killed, "crit": is_crit}
-	return {"hit": false, "killed": false, "crit": false}
+		return {"hit": true, "killed": killed, "crit": is_crit, "glance": is_glance}
+	return {"hit": false, "killed": false, "crit": false, "glance": false}
+
+
+func _has_world_los(a: Vector3, b: Vector3) -> bool:
+	if not is_inside_tree():
+		return true
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return true
+	var q := PhysicsRayQueryParameters3D.create(a, b, 1)
+	return space.intersect_ray(q).is_empty()
 
 
 func _fire_mace(origin: Vector3, forward: Vector3) -> void:
 	if combat_audio:
 		combat_audio.play_2d("mace_swing", 0.10, -2.0)
 
+	# 3-hit combo pacing: normal swings (26 dmg) sit cleanly below Revolver (35 dmg); 3rd overhead finisher deals 36 + guard break
+	var is_finisher := (player != null and player._mace_combo == 2)
+	var base_dmg := 36.0 if is_finisher else 26.0
 	var hit_any := false
 	if encounter_manager and encounter_manager.has_method("get_living_enemies"):
 		for e in encounter_manager.get_living_enemies():
-			var to_e: Vector3 = (e.global_position + Vector3(0, 1.0, 0)) - origin
+			var hit_p: Vector3 = e.global_position + Vector3(0, 1.0, 0)
+			var to_e: Vector3 = hit_p - origin
 			var dist := to_e.length()
-			if dist <= 3.25 and forward.dot(to_e.normalized()) > 0.35:
-				var hit_p: Vector3 = e.global_position + Vector3(0, 1.0, 0)
-				if e.has_method("break_guard"):
+			if dist <= 2.65 and forward.dot(to_e.normalized()) > 0.45 and _has_world_los(origin, hit_p):
+				if is_finisher and e.has_method("break_guard"):
 					e.break_guard()
-				var killed: bool = e.take_damage(56.0, forward * 8.0, hit_p)
+				# Skilled Iron Parry riposte bonus on already-staggered enemies
+				var dmg := base_dmg * (1.35 if e.state == EnemyBase.State.STAGGER else 1.0)
+				var killed: bool = e.take_damage(dmg, forward * (7.5 if is_finisher else 5.2), hit_p)
 				spawn_blood_burst(hit_p, -forward)
 				spawn_decal(e.global_position + Vector3(0, 0.05, 0), Vector3.UP, false)
-				spawn_wall_splatter(hit_p, forward, 1, 2.2)
+				spawn_wall_splatter(hit_p, forward, 1, 2.0)
+				last_hit_was_glance = false
 				emit_signal("enemy_hit_confirmed", killed, false)
 				hit_any = true
-				# Melee sustain loop: Mace kills drop an Armor or Health shard
-				if killed and encounter_manager and encounter_manager.has_method("_spawn_pickup"):
-					var drop_kind := PickupItem.Kind.ARMOR if (player and player.armor < player.max_armor) else PickupItem.Kind.HEALTH
-					encounter_manager._spawn_pickup(drop_kind, e.global_position + Vector3(0, 0.1, 0))
+				# Modest melee finisher sustain (+8 Armor or +6 HP) instead of a full +30 pickup drop
+				if killed and player:
+					if player.armor < player.max_armor:
+						player.add_armor(8.0)
+					else:
+						player.add_health(6.0)
 
 	if hit_any:
-		_trigger_hitstop(0.032)
+		_trigger_hitstop(0.032 if is_finisher else 0.020)
 		if combat_audio:
-			combat_audio.play_2d("mace_hit", 0.12, -1.0)
+			combat_audio.play_2d("mace_hit", 0.12, -1.0 if is_finisher else -2.2)
 		return
 
 	# Check wall or breakable urn strike
 	var space := get_world_3d().direct_space_state
-	var q := PhysicsRayQueryParameters3D.create(origin, origin + forward * 2.9, 1 | 4)
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + forward * 2.55, 1 | 4)
 	var hit := space.intersect_ray(q)
 	if not hit.is_empty():
 		var col = hit.collider
-		var res := _hit_collider(col, 56.0, forward * 6.0, hit.position, true)
+		var res := _hit_collider(col, base_dmg, forward * 5.2, hit.position, is_finisher)
 		if res.hit:
 			emit_signal("enemy_hit_confirmed", bool(res.killed), bool(res.crit))
 		else:
@@ -127,8 +238,13 @@ func _fire_mace(origin: Vector3, forward: Vector3) -> void:
 
 
 func _fire_revolver(origin: Vector3, forward: Vector3) -> void:
+	var is_ads := (player != null and player.get_ads_blend() > 0.45)
 	if combat_audio:
-		combat_audio.play_2d("revolver_shot", 0.06, -1.5)
+		var low_p := player.get_ammo_pitch_bonus() if player else 0.0
+		combat_audio.play_2d("revolver_shot", (0.04 if is_ads else 0.06) + low_p, -1.5)
+		combat_audio.play_2d("sub_punch", 0.06, -5.5)
+	_alert_nearby_enemies(origin, 17.0)
+	spawn_shell_casing(false)
 
 	var space := get_world_3d().direct_space_state
 	var muzzle := player.viewmodel.get_muzzle_world_pos() if (player and player.viewmodel) else origin
@@ -136,29 +252,40 @@ func _fire_revolver(origin: Vector3, forward: Vector3) -> void:
 	if right.length_squared() < 0.01:
 		right = Vector3.RIGHT
 	var up := right.cross(forward).normalized()
-	var dir := (forward + right * randf_range(-0.008, 0.008) + up * randf_range(-0.008, 0.008)).normalized()
-	var end_pt := origin + dir * 60.0
+	var sp := 0.0012 if is_ads else (0.006 if (player and player.is_crouching()) else 0.011)
+	var dir := (forward + right * randf_range(-sp, sp) + up * randf_range(-sp, sp)).normalized()
+	var end_pt := origin + dir * 68.0
 	var q := PhysicsRayQueryParameters3D.create(origin, end_pt, 1 | 4)
 	var hit := space.intersect_ray(q)
 	if not hit.is_empty():
 		end_pt = hit.position
 		var col = hit.collider
-		var res := _hit_collider(col, 38.0, dir * 5.0, hit.position)
+		var res := _hit_collider(col, 35.0, dir * 5.2, hit.position, false, 0.0, 0.0, -1, is_ads)
 		if res.hit:
-			spawn_blood_burst(hit.position, -dir)
-			if col is Node3D:
+			if bool(res.glance):
+				spawn_spark_burst(hit.position, -dir, Color(0.82, 0.84, 0.90), 6, 0.16)
+			else:
+				spawn_blood_burst(hit.position, -dir)
+			if bool(res.crit):
+				spawn_spark_burst(hit.position, -dir, Color(1.0, 0.90, 0.32), 14, 0.24)
+			if col is Node3D and not bool(res.glance):
 				spawn_decal(col.global_position + Vector3(0, 0.04, 0), Vector3.UP, false)
 				spawn_wall_splatter(hit.position, dir, 1, 2.3)
 			emit_signal("enemy_hit_confirmed", bool(res.killed), bool(res.crit))
 		else:
 			spawn_spark_burst(hit.position, hit.normal, Color(1.0, 0.84, 0.42))
 			spawn_decal(hit.position, hit.normal, true, 0.36)
-	_spawn_tracer(muzzle, end_pt, Color(1.0, 0.88, 0.48))
+	_spawn_tracer(muzzle, end_pt, Color(1.0, 0.92, 0.60) if is_ads else Color(1.0, 0.88, 0.48))
 
 
-func _fire_shotgun(origin: Vector3, forward: Vector3) -> void:
+func _fire_shotgun(origin: Vector3, forward: Vector3, both_barrels: bool = false) -> void:
 	if combat_audio:
-		combat_audio.play_2d("shotgun_blast", 0.07, -1.0)
+		combat_audio.play_2d("shotgun_blast", 0.09 if both_barrels else 0.07, 0.4 if both_barrels else -1.0)
+		combat_audio.play_2d("sub_punch", 0.04, -2.5 if both_barrels else -4.0)
+	_alert_nearby_enemies(origin, 22.0 if both_barrels else 18.0)
+	spawn_shell_casing(true)
+	if both_barrels:
+		spawn_shell_casing(true)
 
 	var space := get_world_3d().direct_space_state
 	var muzzle := player.viewmodel.get_muzzle_world_pos() if (player and player.viewmodel) else origin
@@ -167,10 +294,13 @@ func _fire_shotgun(origin: Vector3, forward: Vector3) -> void:
 		right = Vector3.RIGHT
 	var up := right.cross(forward).normalized()
 
+	var pellets := 16 if both_barrels else 8
+	var sx_lim := 0.105 if both_barrels else 0.075
+	var sy_lim := 0.075 if both_barrels else 0.055
 	var hit_enemies: Dictionary = {}
-	for p in 8:
-		var sx := randf_range(-0.075, 0.075)
-		var sy := randf_range(-0.055, 0.055)
+	for p in pellets:
+		var sx := randf_range(-sx_lim, sx_lim)
+		var sy := randf_range(-sy_lim, sy_lim)
 		var dir := (forward + right * sx + up * sy).normalized()
 		var end_pt := origin + dir * 42.0
 		var q := PhysicsRayQueryParameters3D.create(origin, end_pt, 1 | 4)
@@ -179,48 +309,90 @@ func _fire_shotgun(origin: Vector3, forward: Vector3) -> void:
 			end_pt = hit.position
 			var col = hit.collider
 			if col and (col.has_method("take_damage") or col.has_meta("projectile_owner")):
-				hit_enemies[col] = hit_enemies.get(col, {"dmg": 0.0, "pos": hit.position, "dir": dir})
-				hit_enemies[col].dmg += 16.0
+				hit_enemies[col] = hit_enemies.get(col, {"dmg": 0.0, "pos": hit.position, "dir": dir, "best_rank": 0})
+				hit_enemies[col].dmg += 14.0
+				# Track the most central pellet hit position (avoid letting a single fringe pellet downgrade a center blast or upgrade a body shot)
+				var zrank := 2
+				if col.has_method("resolve_hit_zone"):
+					var hz := String(col.resolve_hit_zone(hit.position, dir))
+					zrank = 3 if hz == "head" else (2 if hz == "torso" else (1 if hz == "legs" else 0))
+				if zrank > int(hit_enemies[col].best_rank):
+					hit_enemies[col].best_rank = zrank
+					hit_enemies[col].pos = hit.position
 			else:
-				spawn_spark_burst(hit.position, hit.normal, Color(1.0, 0.76, 0.32))
+				if p % 2 == 0:
+					spawn_spark_burst(hit.position, hit.normal, Color(1.0, 0.76, 0.32), 8, 0.22)
 				if p % 3 == 0:
 					spawn_decal(hit.position, hit.normal, true, 0.45)
 		_spawn_tracer(muzzle, end_pt, Color(1.0, 0.80, 0.38))
 
+	var killed_any := false
 	for e in hit_enemies.keys():
 		if not is_instance_valid(e):
 			continue
 		var info: Dictionary = hit_enemies[e]
-		var res := _hit_collider(e, float(info.dmg), info.dir * 5.5, info.pos)
+		var res := _hit_collider(e, float(info.dmg), info.dir * (9.5 if both_barrels else 5.5), info.pos, both_barrels)
 		if res.hit:
 			spawn_blood_burst(info.pos, -info.dir)
 			if e is Node3D:
 				spawn_decal(e.global_position + Vector3(0, 0.04, 0), Vector3.UP, false)
 				spawn_wall_splatter(info.pos, info.dir, 1, 2.4)
+			if bool(res.killed):
+				killed_any = true
 			emit_signal("enemy_hit_confirmed", bool(res.killed), bool(res.crit))
+	if killed_any:
+		_trigger_hitstop(0.026 if both_barrels else 0.018)
 
 
 func _fire_crossbow(origin: Vector3, forward: Vector3) -> void:
+	var is_ads := (player != null and player.get_ads_blend() > 0.45)
 	if combat_audio:
-		combat_audio.play_2d("crossbow_twang", 0.09, -2.5)
-	var spawn_p := origin + forward * 0.65 + Vector3(0, -0.08, 0)
-	var pr := spawn_projectile(spawn_p, forward * 36.0, 48.0, true, Color(1.0, 0.48, 0.10), 0.0, 0.0, true, 0.08)
-	pr.burn_dps = 8.0
-	pr.burn_duration = 3.0
+		combat_audio.play_2d("crossbow_twang", 0.06 if is_ads else 0.09, -1.2 if is_ads else -2.5)
+	var spawn_p := origin + forward * 0.65 + Vector3(0, -0.06 if is_ads else -0.08, 0)
+	if is_ads:
+		# Marksman Zoomed Bolt: high-velocity piercing ember bolt that rewards scoped long-range aim
+		var pr := spawn_projectile(spawn_p, forward * 54.0, 62.0, true, Color(1.0, 0.74, 0.16), 0.0, 0.0, true, 0.10, true, false)
+		pr.burn_dps = 11.0
+		pr.burn_duration = 3.5
+		pr.guard_break = true
+	else:
+		var pr := spawn_projectile(spawn_p, forward * 36.0, 48.0, true, Color(1.0, 0.48, 0.10), 0.0, 0.0, true, 0.08)
+		pr.burn_dps = 8.0
+		pr.burn_duration = 3.0
 
 
 func _fire_mortar(origin: Vector3, forward: Vector3) -> void:
 	if combat_audio:
 		combat_audio.play_2d("mortar_launch", 0.08, -1.5)
+	_alert_nearby_enemies(origin, 20.0)
 	var spawn_p := origin + forward * 0.75 + Vector3(0, -0.06, 0)
 	var vel := (forward + Vector3(0, 0.24, 0)).normalized() * 19.5
 	var pr := spawn_projectile(spawn_p, vel, 95.0, true, Color(0.76, 0.28, 1.0), 0.85, 4.2, false, 0.18)
 	pr.guard_break = true
+	pr.is_mortar_shell = true
+	_active_mortars.append(pr)
+
+
+func _detonate_active_mortars() -> void:
+	var detonated := false
+	for pr in _active_mortars:
+		if is_instance_valid(pr) and pr.is_inside_tree():
+			pr.detonate_now(1.25)
+			detonated = true
+	_active_mortars.clear()
+	if not detonated and combat_audio:
+		combat_audio.play_2d("reload_start", 0.10, -7.0)
 
 
 func _fire_machinegun(origin: Vector3, forward: Vector3) -> void:
+	var is_ads := (player != null and player.get_ads_blend() > 0.45)
 	if combat_audio:
-		combat_audio.play_2d("machinegun_shot", 0.09, -2.2)
+		var low_ammo_p := player.get_ammo_pitch_bonus() if player else 0.0
+		combat_audio.play_2d("machinegun_shot", (0.07 if is_ads else 0.09) + low_ammo_p, -2.2)
+		if low_ammo_p > 0.08:
+			combat_audio.play_2d("reload_start", 0.05, -10.5)
+	_alert_nearby_enemies(origin, 19.0)
+	spawn_shell_casing(false)
 
 	var space := get_world_3d().direct_space_state
 	var muzzle := player.viewmodel.get_muzzle_world_pos() if (player and player.viewmodel) else origin
@@ -228,27 +400,32 @@ func _fire_machinegun(origin: Vector3, forward: Vector3) -> void:
 	if right.length_squared() < 0.01:
 		right = Vector3.RIGHT
 	var up := right.cross(forward).normalized()
-	var dir := (forward + right * randf_range(-0.030, 0.030) + up * randf_range(-0.026, 0.026)).normalized()
-	var end_pt := origin + dir * 54.0
+	var sp := (0.008 if (player and player.is_crouching()) else 0.011) if is_ads else (0.018 if (player and player.is_crouching()) else 0.030)
+	var dir := (forward + right * randf_range(-sp, sp) + up * randf_range(-sp, sp)).normalized()
+	var end_pt := origin + dir * 58.0
 	var q := PhysicsRayQueryParameters3D.create(origin, end_pt, 1 | 4)
 	var hit := space.intersect_ray(q)
 	if not hit.is_empty():
 		end_pt = hit.position
 		var col = hit.collider
-		var res := _hit_collider(col, 18.0, dir * 3.0, hit.position)
+		var res := _hit_collider(col, 16.0, dir * 3.0, hit.position, false, 0.0, 0.0, -1, is_ads)
 		if res.hit:
-			spawn_blood_burst(hit.position, -dir)
+			if bool(res.glance):
+				spawn_spark_burst(hit.position, -dir, Color(0.80, 0.82, 0.88), 4, 0.14)
+			else:
+				spawn_blood_burst(hit.position, -dir)
 			emit_signal("enemy_hit_confirmed", bool(res.killed), bool(res.crit))
 		else:
-			spawn_spark_burst(hit.position, hit.normal, Color(1.0, 0.78, 0.30), 8, 0.20)
+			spawn_spark_burst(hit.position, hit.normal, Color(1.0, 0.78, 0.30), 6, 0.18)
 			if randf() < 0.35:
 				spawn_decal(hit.position, hit.normal, true, 0.30)
-	_spawn_tracer(muzzle, end_pt, Color(1.0, 0.82, 0.34))
+	_spawn_tracer(muzzle, end_pt, Color(1.0, 0.86, 0.44) if is_ads else Color(1.0, 0.82, 0.34))
 
 
 func _fire_astral_staff(origin: Vector3, forward: Vector3) -> void:
 	if combat_audio:
 		combat_audio.play_2d("astral_cast", 0.06, -0.5)
+	_alert_nearby_enemies(origin, 20.0)
 	var spawn_p := origin + forward * 0.80 + Vector3(0, -0.05, 0)
 	spawn_projectile(
 		spawn_p, forward * 26.0, 155.0, true, Color(0.36, 0.86, 1.0),
@@ -256,7 +433,70 @@ func _fire_astral_staff(origin: Vector3, forward: Vector3) -> void:
 	)
 
 
+func _fire_astral_singularity(origin: Vector3, forward: Vector3) -> void:
+	if combat_audio:
+		combat_audio.play_2d("astral_cast", 0.04, 0.5)
+	_alert_nearby_enemies(origin, 22.0)
+	# Place vortex ahead along aim ray (stops before hitting solid wall)
+	var target_p := origin + forward * 11.5
+	var space := get_world_3d().direct_space_state
+	if space != null:
+		var q := PhysicsRayQueryParameters3D.create(origin, target_p, 1)
+		var hit := space.intersect_ray(q)
+		if not hit.is_empty():
+			target_p = hit.position + hit.normal * 1.1
+	var root := Node3D.new()
+	add_child(root)
+	root.global_position = target_p
+
+	var core := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.42
+	sph.height = 0.84
+	core.mesh = sph
+	var cmat := StandardMaterial3D.new()
+	cmat.albedo_color = Color(0.10, 0.05, 0.18)
+	cmat.emission_enabled = true
+	cmat.emission = Color(0.55, 0.28, 1.0)
+	cmat.emission_energy_multiplier = 4.2
+	core.material_override = cmat
+	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(core)
+
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.65
+	tm.outer_radius = 0.82
+	ring.mesh = tm
+	var rmat := StandardMaterial3D.new()
+	rmat.albedo_color = Color(0.38, 0.90, 1.0, 0.85)
+	rmat.emission_enabled = true
+	rmat.emission = Color(0.38, 0.90, 1.0)
+	rmat.emission_energy_multiplier = 4.6
+	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring.material_override = rmat
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(ring)
+
+	var vl := OmniLight3D.new()
+	vl.light_color = Color(0.45, 0.72, 1.0)
+	vl.light_energy = 7.5
+	vl.omni_range = 12.0
+	vl.shadow_enabled = false
+	root.add_child(vl)
+
+	_singularities.append({
+		"node": root,
+		"ring": ring,
+		"pos": target_p,
+		"ttl": 2.6,
+		"tick": 0.0,
+	})
+
+
 func trigger_astral_chain(origin_pos: Vector3, primary_target: Object = null) -> void:
+	electrify_water_at(origin_pos)
 	if encounter_manager == null or not encounter_manager.has_method("get_living_enemies"):
 		return
 	var candidates: Array = []
@@ -264,7 +504,7 @@ func trigger_astral_chain(origin_pos: Vector3, primary_target: Object = null) ->
 		if not is_instance_valid(e) or e == primary_target:
 			continue
 		var d: float = e.global_position.distance_to(origin_pos)
-		if d <= 6.5:
+		if d <= 6.5 and _has_world_los(origin_pos, e.global_position + Vector3(0.0, 1.05, 0.0)):
 			candidates.append({"enemy": e, "dist": d})
 	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a.dist) < float(b.dist))
 	var max_chains := mini(3, candidates.size())
@@ -282,6 +522,127 @@ func trigger_astral_chain(origin_pos: Vector3, primary_target: Object = null) ->
 		var push := (t_pos - origin_pos).normalized() * 6.0
 		var killed: bool = target_e.take_damage(65.0, push, t_pos, EnemyBase.DeathStyle.ARCANE_SHATTER)
 		emit_signal("enemy_hit_confirmed", killed, false)
+
+
+func electrify_water_at(origin_pos: Vector3) -> int:
+	if player == null or player.dungeon == null:
+		return 0
+	var wz: Array = player.dungeon.get_water_zone_at(origin_pos)
+	if wz.is_empty():
+		return 0
+	var wy: float = float(wz[4]) + 0.08
+	var surf_pt := Vector3(origin_pos.x, wy, origin_pos.z)
+	spawn_spark_burst(surf_pt, Vector3.UP, Color(0.35, 0.94, 1.0), 30, 0.55)
+	_spawn_flash_light(surf_pt + Vector3(0, 0.35, 0), Color(0.35, 0.92, 1.0), 10.0, 14.0, 0.38)
+	if combat_audio:
+		combat_audio.play_3d("astral_chain", surf_pt, 0.10, 1.5)
+	var shocked := 0
+	if encounter_manager and encounter_manager.has_method("get_living_enemies"):
+		var x0: float = float(int(wz[0])) * DungeonBuilder.CELL_SIZE - 0.5
+		var z0: float = float(int(wz[1])) * DungeonBuilder.CELL_SIZE - 0.5
+		var x1: float = float(int(wz[2]) + 1) * DungeonBuilder.CELL_SIZE + 0.5
+		var z1: float = float(int(wz[3]) + 1) * DungeonBuilder.CELL_SIZE + 0.5
+		for e in encounter_manager.get_living_enemies():
+			if not is_instance_valid(e) or e.state == EnemyBase.State.DEAD:
+				continue
+			var ep: Vector3 = e.global_position
+			if ep.x >= x0 and ep.x <= x1 and ep.z >= z0 and ep.z <= z1 and ep.y <= float(wz[4]) + 1.2:
+				var e_hit := Vector3(ep.x, wy + 0.65, ep.z)
+				_spawn_lightning_arc(surf_pt, e_hit, Color(0.40, 0.95, 1.0))
+				spawn_spark_burst(e_hit, Vector3.UP, Color(0.45, 0.95, 1.0), 14, 0.32)
+				var k: bool = e.take_damage(48.0, Vector3.UP * 3.0, e_hit, EnemyBase.DeathStyle.ARCANE_SHATTER)
+				emit_signal("enemy_hit_confirmed", k, true)
+				shocked += 1
+	return shocked
+
+
+func trigger_cryo_burst(pos: Vector3, radius: float = 5.8) -> int:
+	spawn_spark_burst(pos + Vector3(0, 0.8, 0), Vector3.UP, Color(0.55, 0.96, 1.0), 34, 0.65)
+	_spawn_flash_light(pos + Vector3(0, 0.9, 0), Color(0.45, 0.92, 1.0), 10.5, radius * 2.2, 0.45)
+	spawn_decal(pos + Vector3(0, 0.04, 0), Vector3.UP, true, 2.1)
+	if combat_audio:
+		combat_audio.play_3d("death_shatter", pos, 0.08, 1.5)
+	var frozen := 0
+	var blast_origin := pos + Vector3(0, 0.6, 0)
+	if encounter_manager and encounter_manager.has_method("get_living_enemies"):
+		for e in encounter_manager.get_living_enemies():
+			if not is_instance_valid(e) or e.state == EnemyBase.State.DEAD:
+				continue
+			var ep: Vector3 = e.global_position
+			if ep.distance_to(pos) <= radius and _has_world_los(blast_origin, ep + Vector3(0, 0.9, 0)):
+				if e.has_method("apply_freeze"):
+					e.apply_freeze(4.2)
+					frozen += 1
+					emit_signal("enemy_hit_confirmed", false, true)
+	return frozen
+
+
+func spawn_oil_slick(pos: Vector3, radius: float = 2.6) -> void:
+	var mi := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = radius
+	cyl.bottom_radius = radius * 1.04
+	cyl.height = 0.028
+	cyl.radial_segments = 18
+	mi.mesh = cyl
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.05, 0.06, 0.09, 0.88)
+	mat.metallic = 0.62
+	mat.roughness = 0.08
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	mi.global_position = Vector3(pos.x, pos.y + 0.016, pos.z)
+	_oil_slicks.append({
+		"node": mi,
+		"mat": mat,
+		"origin": pos,
+		"radius": radius,
+		"ignited": false,
+		"ttl": 7.5,
+		"tick": 0.0,
+		"light": null,
+	})
+
+
+func ignite_oil_near(pos: Vector3, radius: float = 3.2) -> int:
+	var ignited_count := 0
+	var queue: Array[Vector3] = [pos]
+	var radii: Array[float] = [radius]
+	while not queue.is_empty():
+		var cur_p: Vector3 = queue.pop_front()
+		var cur_r: float = radii.pop_front()
+		for slick in _oil_slicks:
+			if bool(slick.ignited) or not is_instance_valid(slick.node):
+				continue
+			var so: Vector3 = slick.origin
+			var flat_d := Vector2(so.x - cur_p.x, so.z - cur_p.z).length()
+			if flat_d <= float(slick.radius) + cur_r and absf(so.y - cur_p.y) <= 2.6:
+				slick.ignited = true
+				slick.ttl = 7.5
+				slick.tick = 0.08
+				var mat: StandardMaterial3D = slick.mat
+				mat.albedo_color = Color(1.0, 0.42, 0.08, 0.94)
+				mat.emission_enabled = true
+				mat.emission = Color(1.0, 0.36, 0.06)
+				mat.emission_energy_multiplier = 4.5
+				var fl := OmniLight3D.new()
+				fl.light_color = Color(1.0, 0.48, 0.14)
+				fl.light_energy = 5.0
+				fl.omni_range = float(slick.radius) * 3.2
+				fl.shadow_enabled = false
+				fl.position = Vector3(0, 0.55, 0)
+				slick.node.add_child(fl)
+				slick.light = fl
+				spawn_spark_burst(so + Vector3(0, 0.2, 0), Vector3.UP, Color(1.0, 0.55, 0.14), 24, 0.55)
+				if combat_audio:
+					combat_audio.play_3d("lava_sizzle", so, 0.12, 1.0)
+				ignited_count += 1
+				# Chain-ignite overlapping adjacent oil slicks
+				queue.append(so)
+				radii.append(float(slick.radius) + 1.4)
+	return ignited_count
 
 
 func _spawn_lightning_arc(a: Vector3, b: Vector3, col: Color) -> void:
@@ -309,6 +670,8 @@ func spawn_projectile(pos: Vector3, vel: Vector3, dmg: float, from_player: bool,
 func resolve_projectile_impact(pr: Projectile, hit_pos: Vector3, hit_norm: Vector3, collider: Object) -> void:
 	if pr.leave_magma_pool:
 		spawn_magma_pool(Vector3(hit_pos.x, hit_pos.y + 0.04, hit_pos.z), 2.35, 5.5, 16.0)
+	if pr.burn_dps > 0.0:
+		ignite_oil_near(hit_pos, 2.6)
 	if pr.splash_radius > 0.0:
 		_trigger_explosion(hit_pos, pr.damage, pr.splash_radius, pr.from_player, pr.color, pr.guard_break)
 		return
@@ -343,6 +706,7 @@ func resolve_projectile_impact(pr: Projectile, hit_pos: Vector3, hit_norm: Vecto
 
 
 func _trigger_explosion(pos: Vector3, max_dmg: float, radius: float, from_player: bool, col: Color, guard_break: bool = false) -> void:
+	ignite_oil_near(pos, radius)
 	if combat_audio:
 		combat_audio.play_3d("mortar_explode", pos, 0.10, 1.0)
 	spawn_spark_burst(pos, Vector3.UP, col, 28, 0.55)
@@ -360,24 +724,26 @@ func _trigger_explosion(pos: Vector3, max_dmg: float, radius: float, from_player
 	tw.tween_property(fl, "light_energy", 0.0, 0.35)
 	tw.tween_callback(fl.queue_free)
 
+	var blast_origin := pos + Vector3(0.0, 0.4, 0.0)
 	if player:
 		var pd := player.global_position.distance_to(pos)
 		if pd < radius * 1.6:
 			player.add_screen_shake(clampf(1.0 - pd / (radius * 1.6), 0.15, 0.75))
-		if not from_player and pd < radius:
+		if not from_player and pd < radius and _has_world_los(blast_origin, player.global_position + Vector3(0.0, 1.1, 0.0)):
 			var falloff := 1.0 - (pd / radius) * 0.65
 			player.take_damage(max_dmg * falloff, (player.global_position - pos).normalized())
 
 	if from_player and encounter_manager and encounter_manager.has_method("get_living_enemies"):
 		for e in encounter_manager.get_living_enemies():
 			var d: float = e.global_position.distance_to(pos)
-			if d <= radius:
+			var e_mid: Vector3 = e.global_position + Vector3(0.0, 1.0, 0.0)
+			if d <= radius and _has_world_los(blast_origin, e_mid):
 				var falloff: float = 1.0 - (d / radius) * 0.60
 				var dir: Vector3 = (e.global_position - pos).normalized() + Vector3(0, 0.35, 0)
 				if guard_break and e.has_method("break_guard"):
 					e.break_guard()
-				var killed: bool = e.take_damage(max_dmg * falloff, dir * 9.0, e.global_position + Vector3(0, 1.0, 0))
-				spawn_blood_burst(e.global_position + Vector3(0, 1.0, 0), dir)
+				var killed: bool = e.take_damage(max_dmg * falloff, dir * 9.0, e_mid)
+				spawn_blood_burst(e_mid, dir)
 				spawn_decal(e.global_position + Vector3(0, 0.04, 0), Vector3.UP, false, 1.35)
 				emit_signal("enemy_hit_confirmed", killed, false)
 
@@ -458,7 +824,7 @@ func spawn_flame_cone(origin: Vector3, forward: Vector3, length: float = 7.5, da
 		var to_p := player.global_position - origin
 		var flat := Vector3(to_p.x, 0.0, to_p.z)
 		var d := flat.length()
-		if d <= length and d > 0.1 and fdir.dot(flat / d) > 0.68:
+		if d <= length and d > 0.1 and absf(to_p.y) < 2.6 and fdir.dot(flat / d) > 0.68 and _has_world_los(origin + Vector3(0, 1.0, 0), player.global_position + Vector3(0, 1.0, 0)):
 			player.take_damage(damage, fdir)
 
 
@@ -543,7 +909,7 @@ func spawn_spark_burst(pos: Vector3, normal: Vector3, col: Color, count: int = 1
 	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	sm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	sm.vertex_color_use_as_albedo = true
-	sm.albedo_texture = TorchFX.create_soft_particle_tex()
+	sm.albedo_texture = _shared_particle_tex if _shared_particle_tex != null else TorchFX.create_soft_particle_tex()
 	qm.material = sm
 	p.draw_pass_1 = qm
 	add_child(p)
@@ -556,6 +922,13 @@ func spawn_spark_burst(pos: Vector3, normal: Vector3, col: Color, count: int = 1
 
 func spawn_gibs(pos: Vector3, col: Color, count: int = 6, speed_mult: float = 1.0, emissive_ratio: float = 0.0, emissive_col: Color = Color(1.0, 0.45, 0.08)) -> void:
 	var floor_y := pos.y - 0.85
+	if is_inside_tree():
+		var space := get_world_3d().direct_space_state
+		if space != null:
+			var fq := PhysicsRayQueryParameters3D.create(pos + Vector3(0.0, 0.35, 0.0), pos + Vector3(0.0, -14.0, 0.0), 1)
+			var fhit := space.intersect_ray(fq)
+			if not fhit.is_empty():
+				floor_y = float(fhit.position.y)
 	for i in count:
 		var mi := MeshInstance3D.new()
 		var bm := BoxMesh.new()
@@ -635,7 +1008,7 @@ func _spawn_particle_cloud(pos: Vector3, col: Color, count: int, life: float, gr
 	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	sm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	sm.vertex_color_use_as_albedo = true
-	sm.albedo_texture = TorchFX.create_soft_particle_tex()
+	sm.albedo_texture = _shared_particle_tex if _shared_particle_tex != null else TorchFX.create_soft_particle_tex()
 	qm.material = sm
 	p.draw_pass_1 = qm
 	add_child(p)
@@ -843,9 +1216,8 @@ func _spawn_tracer(a: Vector3, b: Vector3, col: Color) -> void:
 	if length < 0.2:
 		return
 	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(0.018, 0.018, minf(length, 32.0))
-	mi.mesh = bm
+	mi.mesh = _shared_tracer_mesh if _shared_tracer_mesh != null else BoxMesh.new()
+	mi.scale = Vector3(1.0, 1.0, minf(length, 32.0))
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = col
 	mat.emission_enabled = true
@@ -918,6 +1290,109 @@ func _process(delta: float) -> void:
 					var push := Vector3(player.global_position.x - sw.origin.x, 0.0, player.global_position.z - sw.origin.z).normalized()
 					player.take_damage(float(sw.damage), push)
 		k -= 1
+
+	# Tick bouncing brass shell casings & shotgun hulls
+	var ci := _casings.size() - 1
+	while ci >= 0:
+		var cs: Dictionary = _casings[ci]
+		cs.ttl = float(cs.ttl) - delta
+		if cs.ttl <= 0.0 or not is_instance_valid(cs.node):
+			if is_instance_valid(cs.node):
+				cs.node.queue_free()
+			_casings.remove_at(ci)
+		else:
+			var n: Node3D = cs.node
+			if n.global_position.y > float(cs.floor_y) or (cs.vel as Vector3).y > 0.0:
+				cs.vel.y -= 16.0 * delta
+				n.global_position += (cs.vel as Vector3) * delta
+				n.rotation += (cs.spin as Vector3) * delta
+				if n.global_position.y <= float(cs.floor_y):
+					n.global_position.y = float(cs.floor_y)
+					if not bool(cs.get("clinked", false)):
+						cs["clinked"] = true
+						if combat_audio:
+							combat_audio.play_3d("casing_clink", n.global_position, 0.16, -9.5)
+					cs.vel.y = -(cs.vel as Vector3).y * 0.42
+					cs.vel.x *= 0.58
+					cs.vel.z *= 0.58
+					if absf((cs.vel as Vector3).y) < 0.5:
+						cs.vel = Vector3.ZERO
+						cs.spin = Vector3.ZERO
+		ci -= 1
+
+	# Tick Astral Staff Gravity Singularity vortices
+	var si := _singularities.size() - 1
+	while si >= 0:
+		var sg: Dictionary = _singularities[si]
+		sg.ttl = float(sg.ttl) - delta
+		if sg.ttl <= 0.0 or not is_instance_valid(sg.node):
+			var spos: Vector3 = sg.pos
+			if is_instance_valid(sg.node):
+				sg.node.queue_free()
+			_singularities.remove_at(si)
+			_trigger_explosion(spos, 65.0, 5.2, true, Color(0.45, 0.85, 1.0), true)
+		else:
+			var rnode: Node3D = sg.ring
+			if is_instance_valid(rnode):
+				rnode.rotation.y += delta * 6.5
+				rnode.rotation.x += delta * 4.2
+			sg.tick = float(sg.tick) - delta
+			var do_tick := float(sg.tick) <= 0.0
+			if do_tick:
+				sg.tick = 0.35
+			if encounter_manager and encounter_manager.has_method("get_living_enemies"):
+				var spos: Vector3 = sg.pos
+				for e in encounter_manager.get_living_enemies():
+					if not is_instance_valid(e) or e.state == EnemyBase.State.DEAD:
+						continue
+					var e_pos: Vector3 = e.global_position
+					var to_v: Vector3 = spos - (e_pos + Vector3(0, 0.9, 0))
+					var d: float = to_v.length()
+					if d <= 8.5 and d > 0.45 and _has_world_los(spos, e_pos + Vector3(0, 0.9, 0)):
+						var pull: Vector3 = (to_v / d) * (5.5 if e.is_boss else 14.0) * delta
+						e.velocity.x += pull.x
+						e.velocity.z += pull.z
+						if do_tick and d <= 5.0:
+							var sk: bool = e.take_damage(14.0, Vector3.ZERO, e_pos + Vector3(0, 0.9, 0), EnemyBase.DeathStyle.ARCANE_SHATTER)
+							emit_signal("enemy_hit_confirmed", sk, false)
+		si -= 1
+
+	# Tick ignited oil slick fire hazards
+	var oi := _oil_slicks.size() - 1
+	while oi >= 0:
+		var slick: Dictionary = _oil_slicks[oi]
+		if not is_instance_valid(slick.node):
+			_oil_slicks.remove_at(oi)
+			oi -= 1
+			continue
+		if bool(slick.ignited):
+			slick.ttl = float(slick.ttl) - delta
+			if slick.ttl <= 0.0:
+				slick.node.queue_free()
+				_oil_slicks.remove_at(oi)
+			else:
+				var fade := clampf(float(slick.ttl) / 1.5, 0.0, 1.0)
+				var smat: StandardMaterial3D = slick.mat
+				smat.albedo_color.a = 0.94 * fade
+				smat.emission_energy_multiplier = (3.8 + sin(float(Time.get_ticks_msec()) * 0.015) * 0.9) * fade
+				if slick.light and is_instance_valid(slick.light):
+					(slick.light as OmniLight3D).light_energy = 5.0 * fade
+				slick.tick = float(slick.tick) - delta
+				if slick.tick <= 0.0:
+					slick.tick = 0.42
+					var so: Vector3 = slick.origin
+					var srad: float = float(slick.radius)
+					if randf() < 0.65:
+						spawn_spark_burst(so + Vector3(randf_range(-srad * 0.6, srad * 0.6), 0.15, randf_range(-srad * 0.6, srad * 0.6)), Vector3.UP, Color(1.0, 0.50, 0.12), 5, 0.35)
+					if encounter_manager and encounter_manager.has_method("get_living_enemies"):
+						for e in encounter_manager.get_living_enemies():
+							if not is_instance_valid(e) or e.state == EnemyBase.State.DEAD:
+								continue
+							var ep: Vector3 = e.global_position
+							if Vector2(ep.x - so.x, ep.z - so.z).length() <= srad + 0.55 and absf(ep.y - so.y) < 1.6:
+								var bk: bool = e.take_damage(24.0, Vector3.ZERO, ep + Vector3(0, 0.7, 0), EnemyBase.DeathStyle.BURN_ASH)
+								emit_signal("enemy_hit_confirmed", bk, false)
+		oi -= 1
 
 	# Tick lingering magma pools
 	var m := _magma_pools.size() - 1

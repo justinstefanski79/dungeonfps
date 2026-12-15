@@ -86,15 +86,15 @@ func try_collect(p: PlayerExplorer) -> bool:
 			if combat_audio:
 				combat_audio.play_2d("key_chime", 0.03, -1.0)
 		Kind.HEALTH:
-			if not p.add_health(30.0):
+			if not p.add_health(22.0):
 				return false
-			msg = "+30 HEALTH"
+			msg = "+22 HEALTH"
 			if combat_audio:
 				combat_audio.play_2d("pickup_chime", 0.08, -3.0)
 		Kind.ARMOR:
-			if not p.add_armor(30.0):
+			if not p.add_armor(22.0):
 				return false
-			msg = "+30 ARMOR"
+			msg = "+22 ARMOR"
 			if combat_audio:
 				combat_audio.play_2d("pickup_chime", 0.08, -3.0)
 		Kind.AMMO:

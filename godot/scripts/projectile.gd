@@ -22,6 +22,9 @@ var leave_magma_pool: bool = false
 var homing_target: Node3D = null
 var homing_turn: float = 0.0
 var destructible_hp: float = 0.0
+var is_parried: bool = false
+var is_mortar_shell: bool = false
+var source_node: Node3D = null
 
 var combat_manager: CombatManager
 var _light: OmniLight3D
@@ -31,6 +34,7 @@ var _phase: float = 0.0
 var _core_mesh: MeshInstance3D
 var _shell_mesh: MeshInstance3D
 var _hit_rids: Array[RID] = []
+var _whiz_played: bool = false
 
 
 func setup(pos: Vector3, vel: Vector3, dmg: float, p_from_player: bool, p_color: Color,
@@ -254,12 +258,61 @@ func _build_fireball_visuals() -> void:
 	add_child(ember_p)
 
 
+func detonate_now(radius_mult: float = 1.0) -> void:
+	if not is_inside_tree():
+		return
+	splash_radius = maxf(splash_radius, 3.6) * radius_mult
+	if combat_manager:
+		combat_manager.resolve_projectile_impact(self, global_position, Vector3.UP, null)
+	queue_free()
+
+
+func deflect_by_player(aim_dir: Vector3) -> void:
+	if from_player or is_parried:
+		return
+	from_player = true
+	is_parried = true
+	damage *= 2.6
+	guard_break = true
+	splash_radius = maxf(splash_radius, 2.8)
+	homing_target = source_node if (source_node != null and is_instance_valid(source_node)) else null
+	homing_turn = 3.2 if homing_target != null else 0.0
+	var spd := maxf(26.0, velocity.length() * 1.85)
+	velocity = aim_dir.normalized() * spd
+	lifetime = 4.0
+	color = Color(1.0, 0.88, 0.28)
+	if _light != null:
+		_light.light_color = color
+		_light.light_energy = 4.8
+	if combat_manager:
+		combat_manager.spawn_spark_burst(global_position, aim_dir, color, 26, 0.35)
+		combat_manager._trigger_hitstop(0.055)
+
+
 func _physics_process(delta: float) -> void:
 	_age += delta
 	lifetime -= delta
 	if lifetime <= 0.0:
 		queue_free()
 		return
+
+	# Near-miss supersonic projectile whiz-by Foley!
+	if not from_player and not _whiz_played and combat_manager != null and combat_manager.player != null and combat_manager.player.camera != null:
+		var dist_cam := global_position.distance_to(combat_manager.player.camera.global_position)
+		if dist_cam < 2.4 and dist_cam > 0.55:
+			_whiz_played = true
+			if combat_manager.combat_audio:
+				combat_manager.combat_audio.play_3d("bullet_whiz", global_position, 0.16, -4.5)
+
+	# Iron Parry projectile deflection check!
+	if not from_player and not is_parried and combat_manager != null and combat_manager.player != null and combat_manager.player.is_parrying():
+		var p := combat_manager.player
+		var cam_p := p.camera.global_position
+		var cam_f := -p.camera.global_transform.basis.z.normalized()
+		var to_me := global_position - cam_p
+		if to_me.length() <= 2.95 and cam_f.dot(to_me.normalized()) > 0.20:
+			deflect_by_player(cam_f)
+			p.notify_parry_success()
 
 	if _core_mesh:
 		_core_mesh.rotation.z += delta * 4.8

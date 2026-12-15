@@ -44,3 +44,16 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - **Source:** https://kenney.nl/assets/impact-sounds (mirrored in `Boyquotes/kenney-impact-sounds-for-godot`)
 - **License:** Creative Commons Zero v1.0 Universal (CC0 1.0 Public Domain)
 - **Attribution:** Optional under CC0; credited to Kenney (`kenney.nl`).
+
+---
+
+## 3. Sonniss GDC 2026 Game Audio Bundle (`studio_*.wav` — Melee, Creatures, Magic, Explosions, Braams, Storm, Ambiences)
+- **Source:** https://gdc.sonniss.com/ (Sonniss.com GDC 2026 Game Audio Bundle, Volumes 1–5)
+- **License:** Sonniss Royalty-Free Commercial & Non-Commercial License (no attribution required; credited appreciatively to Sonniss and contributing sound designers: *344 Audio, Alexander Kopeikin, Cinematic Sound Design, David Dumais Audio, Epic Stock Media, Federico Soler, Ivo Vicic, Jake Fielding, SoundBits*).
+- **Modifications:** Resampled to 44.1 kHz 16-bit PCM, onset-trimmed, peak-normalized (-1.0 dBFS for SFX, -6.0 dBFS for stereo seamless ambient loops).
+
+---
+
+## 4. Curated Weapon Recordings (`studio_revolver_*`, `studio_shotgun_*`, `studio_mg_*`, `studio_crossbow_*`, `studio_mortar_launch_*`, `studio_reload_*`)
+- **Source:** User-supplied Freesound Community & QuickSounds weapon audio recordings (`freesound_community`, `fascinatedsound`, `QuickSounds.com`).
+- **Modifications:** Decoded to 44.1 kHz 16-bit mono PCM, multi-shot bursts sliced into individual zero-latency variations, peak-normalized to -1.0 dBFS with cosine anti-click fades.

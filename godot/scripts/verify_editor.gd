@@ -85,10 +85,16 @@ func _run_checks() -> void:
 	if db_remix.enemy_spawns.size() != db_l1.enemy_spawns.size():
 		_fail("L1 remix enemy count mismatch: %d vs %d" % [db_remix.enemy_spawns.size(), db_l1.enemy_spawns.size()])
 
-	# 6. Instantiate LevelEditor cleanly headless
+	# 6. Instantiate LevelEditor cleanly headless & verify Validation Linter
 	var ed := LevelEditor.new()
 	ed.setup_initial_map(loaded, "")
 	root.add_child(ed)
+	var bad_warns := LevelEditor.validate_map({"cells": [], "player_start": [0, 0, 0], "enemies": []})
+	if bad_warns.is_empty():
+		_fail("LevelEditor.validate_map() failed to flag empty broken map")
+	var l1_warns := LevelEditor.validate_map(l1_dict)
+	if not l1_warns.is_empty():
+		_fail("LevelEditor.validate_map() flagged valid L1 map: " + ", ".join(l1_warns))
 
 	# 7. Verify all 4 procedural Random Build archetypes across both Dungeon & Facility themes
 	var layout_fingerprints := {}

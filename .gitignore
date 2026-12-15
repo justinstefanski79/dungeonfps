@@ -13,8 +13,9 @@ __pycache__/
 *~
 .DS_Store
 
-# Raw high-poly source archives in godot/models/ (already converted to godot/assets/models/enemies/*.glb;
+# Raw high-poly source archives (already converted to godot/assets/models/enemies/*.glb;
 # runtime textures in godot/models/*/textures/ and skeleton-animated/source/ remain tracked)
+raw_assets/
 godot/models/**/source/*.zip
 godot/models/abbadon-the-destroyer/source/
 godot/models/black-demon/source/

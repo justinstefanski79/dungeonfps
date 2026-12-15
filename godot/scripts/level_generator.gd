@@ -50,14 +50,14 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 	var door_cells: Dictionary = {} # Vector2i -> true (keep clear of props/pillars)
 
 	var set_cell := func(gx: int, gz: int, ctype: int, fh: float, ch: float,
-			c_wm: int = wm, c_fm: int = fm, sky: bool = false, rot: int = -1) -> void:
+			c_wm: int = wm, c_fm: int = fm, sky: bool = false, rot: int = -1, c_sid: int = 0) -> void:
 		if gx < 2 or gx >= DungeonBuilder.GRID_W - 2 or gz < 2 or gz >= DungeonBuilder.GRID_H - 2:
 			return
 		var d := {
 			"x": gx, "z": gz, "t": ctype,
 			"fh": snappedf(fh, 0.1),
 			"ch": snappedf(maxf(ch, fh + 3.2), 0.1),
-			"sid": 0,
+			"sid": c_sid,
 			"wm": c_wm, "fm": c_fm, "cm": cm,
 		}
 		if sky:
@@ -175,25 +175,37 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 	if key_idx < 0:
 		key_idx = end_gate_parent
 
-	# Assign roles and progressive elevations (each BFS step changes height smoothly by 0 or 0.8m)
+	# Assign roles, distinct per-room sector IDs (0=start, 1..5=mid progression, 6=end), and progressive elevations
 	var elev_dir := 1.0 if rng.randf() < 0.72 else -1.0 # mostly ascending, occasionally descending!
 	var other_roles := ["catwalk", "armory", "lab", "substation", "combat"]
 	var other_ri := 0
+	var mid_sid_cursor := 0
 	for i in n_rooms:
 		var r: Dictionary = rooms[i]
 		if i == start_idx:
 			r["role"] = "start"
+			r["sid"] = 0
 		elif i == end_idx:
 			r["role"] = "end"
+			r["sid"] = 6
 		elif i == key_idx:
 			r["role"] = "key_room"
+			r["sid"] = 4
+		elif i == end_gate_parent:
+			r["role"] = other_roles[other_ri % other_roles.size()]
+			other_ri += 1
+			r["sid"] = 5
 		elif style == "hub" and i == int(layout.get("hub_idx", -1)):
 			r["role"] = "catwalk"
+			r["sid"] = 1
 		elif style == "ring" and bool(r.get("is_center", false)):
 			r["role"] = "catwalk"
+			r["sid"] = 3
 		else:
 			r["role"] = other_roles[other_ri % other_roles.size()]
 			other_ri += 1
+			mid_sid_cursor += 1
+			r["sid"] = 1 + ((mid_sid_cursor - 1) % 3) # distributes across sectors 1, 2, 3
 
 		# Assign smooth height per BFS depth (capped to 0..2.4m or -1.6..0.8m)
 		var d_step := maxi(0, dist[i])
@@ -220,6 +232,7 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 		var rh: int = int(r["rh"])
 		var fh: float = float(r["fh"])
 		var ch: float = float(r["ch"])
+		var r_sid: int = int(r.get("sid", 1))
 
 		var open_sky := is_fac and (role == "start" or bool(r.get("open_sky", false)))
 		var r_wm := alt_wm if (role == "end" or role == "armory" or role == "substation") else wm
@@ -235,7 +248,7 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 					var corner_z := (gz == z0 or gz == z1)
 					if corner_x and corner_z:
 						continue
-				set_cell.call(gx, gz, DungeonBuilder.CellType.FLOOR, fh, ch, r_wm, r_fm, open_sky)
+				set_cell.call(gx, gz, DungeonBuilder.CellType.FLOOR, fh, ch, r_wm, r_fm, open_sky, -1, r_sid)
 
 		# Special interior geometry for Catwalk / Chasm rooms
 		if role == "catwalk" and rw >= 6 and rh >= 6:
@@ -246,13 +259,13 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 				for gx in range(x0 + 1, x1):
 					var on_catwalk := (absi(gx - cx) <= 1) or (absi(gz - cz) <= 1)
 					if not on_catwalk:
-						set_cell.call(gx, gz, pit_type, pit_h, ch, r_wm, pit_fm, false)
+						set_cell.call(gx, gz, pit_type, pit_h, ch, r_wm, pit_fm, false, -1, r_sid)
 		# Symmetrical pillars in large combat/end/hub rooms
 		elif (role in ["combat", "end", "lab"]) and rw >= 6 and rh >= 6:
 			for px in [x0 + 1, x1 - 1]:
 				for pz in [z0 + 1, z1 - 1]:
 					if grid.has(Vector2i(px, pz)):
-						set_cell.call(px, pz, DungeonBuilder.CellType.PILLAR, fh, ch, r_wm, r_fm)
+						set_cell.call(px, pz, DungeonBuilder.CellType.PILLAR, fh, ch, r_wm, r_fm, false, -1, r_sid)
 
 	# Special Ring centerpiece: carve an open-sky courtyard (Facility) or glowing lava chasm (Dungeon) in the middle!
 	if style == "ring":
@@ -266,9 +279,9 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 			for gx in range(rc.x - chalf, rc.x + chalf + 1):
 				var on_bridge := (absi(gx - rc.x) <= 1) or (absi(gz - rc.y) <= 1)
 				if on_bridge:
-					set_cell.call(gx, gz, DungeonBuilder.CellType.FLOOR, 0.8, c_ch, alt_wm, fm, is_fac)
+					set_cell.call(gx, gz, DungeonBuilder.CellType.FLOOR, 0.8, c_ch, alt_wm, fm, is_fac, -1, 3)
 				else:
-					set_cell.call(gx, gz, c_type, c_fh, c_ch, alt_wm, c_fm, is_fac)
+					set_cell.call(gx, gz, c_type, c_fh, c_ch, alt_wm, c_fm, is_fac, -1, 3)
 
 	# 4. Carve corridors, auto-connect stairs, doors, and locked gate
 	var gate_pos_arr := [0.0, 0.0, 0.0]
@@ -283,6 +296,9 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 		var tz: int = int(rb["cz"])
 		var fh_a: float = float(ra["fh"])
 		var fh_b: float = float(rb["fh"])
+		var sid_a: int = int(ra.get("sid", 1))
+		var sid_b: int = int(rb.get("sid", 1))
+		var corr_sid: int = 5 if door_kind == "locked_gate" else (sid_b if sid_b > 0 else sid_a)
 		var ch_c: float = maxf(maxf(fh_a, fh_b) + 3.8, 4.2)
 
 		var path: Array[Vector2i] = []
@@ -319,7 +335,7 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 			var mid_pt: Vector2i = path[path.size() / 2]
 			var dt := DungeonBuilder.CellType.LOCKED_GATE if door_kind == "locked_gate" else DungeonBuilder.CellType.DOOR
 			var axis_ns := absi(tx - x) > absi(tz - z)
-			set_cell.call(mid_pt.x, mid_pt.y, dt, minf(fh_a, fh_b), ch_c, wm, fm, false, 1 if axis_ns else 0)
+			set_cell.call(mid_pt.x, mid_pt.y, dt, minf(fh_a, fh_b), ch_c, wm, fm, false, 1 if axis_ns else 0, corr_sid)
 			door_cells[mid_pt] = true
 			if door_kind == "locked_gate":
 				gate_pos_arr = [snappedf((mid_pt.x + 0.5) * cs, 0.01), snappedf(minf(fh_a, fh_b), 0.01), snappedf((mid_pt.y + 0.5) * cs, 0.01)]
@@ -352,7 +368,7 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 				elif sdir.x < 0: st_type = DungeonBuilder.CellType.STAIRS_W
 				elif sdir.y > 0: st_type = DungeonBuilder.CellType.STAIRS_S
 				else: st_type = DungeonBuilder.CellType.STAIRS_N
-				set_cell.call(pt.x, pt.y, st_type, minf(fh_a, fh_b), ch_c, wm, fm)
+				set_cell.call(pt.x, pt.y, st_type, minf(fh_a, fh_b), ch_c, wm, fm, false, -1, corr_sid)
 				stair_placed = true
 				continue
 
@@ -362,13 +378,13 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 			if place_gate_here or place_door_here:
 				var dt := DungeonBuilder.CellType.LOCKED_GATE if door_kind == "locked_gate" else DungeonBuilder.CellType.DOOR
 				var dfh := fh_a if ci == 0 else fh_b
-				set_cell.call(pt.x, pt.y, dt, dfh, ch_c, wm, fm, false, 1 if axis_ns else 0)
+				set_cell.call(pt.x, pt.y, dt, dfh, ch_c, wm, fm, false, 1 if axis_ns else 0, corr_sid)
 				if door_kind == "locked_gate":
 					gate_pos_arr = [snappedf((pt.x + 0.5) * cs, 0.01), snappedf(dfh, 0.01), snappedf((pt.y + 0.5) * cs, 0.01)]
 				door_placed = true
 				continue
 
-			set_cell.call(pt.x, pt.y, DungeonBuilder.CellType.FLOOR, cur_fh, ch_c, wm, fm)
+			set_cell.call(pt.x, pt.y, DungeonBuilder.CellType.FLOOR, cur_fh, ch_c, wm, fm, false, -1, corr_sid)
 
 	# 5. Punch decorative Windows alongside doors & observation walls
 	var windows_added := 0
@@ -444,68 +460,94 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 			if is_fac:
 				props.append({"kind": "comm_terminal", "pos": room_pt.call(r, -2, 1), "rot": PI * 0.5})
 				props.append({"kind": "supply_crate", "pos": room_pt.call(r, 2, 1), "rot": 0.25})
+			else:
+				props.append({"kind": "stone_sarcophagus", "pos": room_pt.call(r, -2, 0), "rot": PI * 0.5})
+				props.append({"kind": "bone_cluster", "pos": room_pt.call(r, 2, -1), "rot": 0.4})
 			continue
 
 		if role == "end":
-			urn_spawns.append({"pos": room_pt.call(r, -2, 2), "loot": 0})
+			urn_spawns.append({"pos": room_pt.call(r, -2, 2), "loot": PickupItem.Kind.AMMO})
 			if is_fac:
 				props.append({"kind": "wall_monitor_bank", "pos": room_pt.call(r, -2, -2), "rot": 0.0})
 				props.append({"kind": "facility_console", "pos": room_pt.call(r, 2, -2), "rot": 0.0})
 				props.append({"kind": "comm_terminal", "pos": room_pt.call(r, -2, 2), "rot": PI * 0.5})
+			else:
+				props.append({"kind": "skull_pile_brazier", "pos": room_pt.call(r, -2, -2), "rot": 0.0})
+				props.append({"kind": "skull_pile_brazier", "pos": room_pt.call(r, 2, -2), "rot": 0.0})
+				props.append({"kind": "ritual_altar", "pos": room_pt.call(r, 0, -2), "rot": 0.0})
 			continue
 
-		# Mid-level rooms: enemies, pickups, traps, urns, and thematic facility tech
+		# Mid-level rooms: enemies, pickups, traps, urns, and thematic set-dressing props
+		var r_sid: int = int(r.get("sid", 1))
 		var is_deep := dist[i] >= 2
 		var epool := heavy_pool if is_deep else light_pool
 		var e_count := 3 if (role == "catwalk" or role == "combat") else 2
 		var e_offs := [[-1, -1], [1, 0], [0, 1], [-1, 1]]
 		for ei in e_count:
 			var off: Array = e_offs[ei % e_offs.size()]
-			enemy_spawns.append({"arch": epool[rng.randi() % epool.size()], "pos": room_pt.call(r, int(off[0]), int(off[1])), "sid": 0})
+			enemy_spawns.append({"arch": epool[rng.randi() % epool.size()], "pos": room_pt.call(r, int(off[0]), int(off[1])), "sid": r_sid})
 
 		if role == "catwalk":
-			jump_pads.append({"pos": room_pt.call(r, 0, 1), "vel_y": 14.0})
+			if not is_fac:
+				jump_pads.append({"pos": room_pt.call(r, 0, 1), "vel_y": 14.0})
 			trap_spawns.append(room_pt.call(r, 0, -1))
 			pickup_spawns.append({"kind": PickupItem.Kind.HEALTH, "pos": room_pt.call(r, 0, 0)})
 			if is_fac:
 				props.append({"kind": "power_generator", "pos": room_pt.call(r, -3, -2), "rot": PI * 0.5})
 				props.append({"kind": "power_generator", "pos": room_pt.call(r, 3, -2), "rot": -PI * 0.5})
+			else:
+				props.append({"kind": "bone_cluster", "pos": room_pt.call(r, -2, 1), "rot": 1.1})
 		elif role == "armory":
 			if not placed_heavy_wpn:
 				weapon_spawns.append({"wid": heavy_wpns[rng.randi() % heavy_wpns.size()], "pos": room_pt.call(r, 0, 0)})
 				placed_heavy_wpn = true
 			pickup_spawns.append({"kind": PickupItem.Kind.ARMOR, "pos": room_pt.call(r, -1, 1)})
 			pickup_spawns.append({"kind": PickupItem.Kind.AMMO, "pos": room_pt.call(r, 1, -1)})
-			urn_spawns.append({"pos": room_pt.call(r, 2, 1), "loot": 2})
+			urn_spawns.append({"pos": room_pt.call(r, 2, 1), "loot": PickupItem.Kind.ARMOR})
 			if is_fac:
 				props.append({"kind": "holo_table", "pos": room_pt.call(r, 0, 0), "rot": 0.0})
 				props.append({"kind": "cryo_containment_pod", "pos": room_pt.call(r, -2, -1), "rot": PI * 0.5})
 				props.append({"kind": "cryo_containment_pod", "pos": room_pt.call(r, 2, -1), "rot": -PI * 0.5})
+			else:
+				props.append({"kind": "stone_sarcophagus", "pos": room_pt.call(r, -2, -1), "rot": PI * 0.5})
+				props.append({"kind": "stone_sarcophagus", "pos": room_pt.call(r, 2, -1), "rot": -PI * 0.5})
 		elif role == "key_room":
-			urn_spawns.append({"pos": room_pt.call(r, -2, 1), "loot": 1})
+			urn_spawns.append({"pos": room_pt.call(r, -2, 1), "loot": PickupItem.Kind.HEALTH})
 			if is_fac:
 				props.append({"kind": "lab_workstation", "pos": room_pt.call(r, -2, -1), "rot": PI * 0.5})
 				props.append({"kind": "server_rack", "pos": room_pt.call(r, 2, -1), "rot": -PI * 0.5})
 				props.append({"kind": "facility_console", "pos": room_pt.call(r, 0, -2), "rot": 0.0})
+			else:
+				props.append({"kind": "ritual_altar", "pos": room_pt.call(r, 0, -2), "rot": 0.0})
+				props.append({"kind": "bone_cluster", "pos": room_pt.call(r, 2, 1), "rot": -0.6})
 		elif role == "lab":
 			pickup_spawns.append({"kind": PickupItem.Kind.HEALTH, "pos": room_pt.call(r, 1, 1)})
 			if is_fac:
 				props.append({"kind": "lab_workstation", "pos": room_pt.call(r, -2, 0), "rot": PI * 0.5})
 				props.append({"kind": "cryo_containment_pod", "pos": room_pt.call(r, 2, -1), "rot": -PI * 0.5})
 				props.append({"kind": "wall_monitor_bank", "pos": room_pt.call(r, 0, -2), "rot": 0.0})
+			else:
+				props.append({"kind": "stone_sarcophagus", "pos": room_pt.call(r, -2, 0), "rot": 0.0})
+				props.append({"kind": "bone_cluster", "pos": room_pt.call(r, 2, 1), "rot": 0.9})
 		elif role == "substation":
 			pickup_spawns.append({"kind": PickupItem.Kind.AMMO, "pos": room_pt.call(r, 0, 1)})
 			if is_fac:
 				props.append({"kind": "power_generator", "pos": room_pt.call(r, -2, -1), "rot": PI * 0.5})
 				props.append({"kind": "server_rack", "pos": room_pt.call(r, 2, -1), "rot": -PI * 0.5})
 				props.append({"kind": "supply_crate", "pos": room_pt.call(r, 1, 1), "rot": 0.3})
+			else:
+				props.append({"kind": "skull_pile_brazier", "pos": room_pt.call(r, -2, -1), "rot": 0.0})
+				props.append({"kind": "bone_cluster", "pos": room_pt.call(r, 2, 0), "rot": 1.7})
 		else: # combat
 			trap_spawns.append(room_pt.call(r, 0, 0))
 			pickup_spawns.append({"kind": PickupItem.Kind.HEALTH, "pos": room_pt.call(r, -1, 1)})
-			urn_spawns.append({"pos": room_pt.call(r, 2, -2), "loot": 0})
+			urn_spawns.append({"pos": room_pt.call(r, 2, -2), "loot": PickupItem.Kind.AMMO})
 			if is_fac:
 				props.append({"kind": "wall_monitor_bank", "pos": room_pt.call(r, -2, -2), "rot": 0.0})
 				props.append({"kind": "supply_crate", "pos": room_pt.call(r, 2, -1), "rot": -0.2})
+			else:
+				props.append({"kind": "bone_cluster", "pos": room_pt.call(r, -2, -1), "rot": 0.5})
+				props.append({"kind": "stone_sarcophagus", "pos": room_pt.call(r, 2, -1), "rot": PI * 0.5})
 
 	if not placed_heavy_wpn and n_rooms > 2:
 		weapon_spawns.append({"wid": heavy_wpns[rng.randi() % heavy_wpns.size()], "pos": room_pt.call(rooms[end_gate_parent], 1, 0)})
@@ -530,7 +572,7 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 		exit_mode = "boss"
 	else:
 		for off in [[-2, 0], [2, 0], [0, 1]]:
-			enemy_spawns.append({"arch": heavy_pool[rng.randi() % heavy_pool.size()], "pos": room_pt.call(r_end, int(off[0]), int(off[1])), "sid": 0})
+			enemy_spawns.append({"arch": heavy_pool[rng.randi() % heavy_pool.size()], "pos": room_pt.call(r_end, int(off[0]), int(off[1])), "sid": 6})
 
 	var titles_d := ["Crypt of Shifting Ash", "Vault of the Fallen", "Obsidian Gauntlet", "Chasm of Iron", "Sanctum of Embers", "Shattered Ossuary"]
 	var titles_f := ["Outpost Sector B", "Blackspire Research Wing", "Sub-Level Containment", "Relay Station Delta", "Excavation Annex", "Reactor Core Gamma"]

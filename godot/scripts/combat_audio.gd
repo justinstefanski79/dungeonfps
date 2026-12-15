@@ -57,80 +57,63 @@ const SOUND_PRIORITY := {
 
 const SFX_BASE := "res://assets/audio/sfx/"
 
-# Curated open-source SFX mappings (Freedoom BSD-3-Clause + Kenney Impact Sounds CC0).
+# Curated studio SFX mappings (Sonniss GDC 2026 Royalty-Free + Freesound/QuickSounds Weapon Recordings + Kenney CC0).
 # Multi-file arrays randomly pick a variation per trigger (avoiding back-to-back repeats).
 const EXTERNAL_SFX := {
 	# Weapons & reloads
-	"shotgun_blast": ["fd_dsdshtgn.wav"],
-	"revolver_shot": ["fd_dspistol.wav"],
-	"machinegun_shot": ["fd_dsshotgn.wav"],
-	"crossbow_twang": ["fd_dsclaw.wav"],
-	"mortar_launch": ["fd_dsrlaunc.wav"],
-	"mortar_explode": ["fd_dsrxplod.wav", "fd_dsbarexp.wav"],
-	"astral_cast": ["fd_dsbfg.wav"],
-	"astral_chain": ["fd_dsplasma.wav"],
-	"mace_swing": ["fd_dsskeswg.wav"],
-	"mace_hit": [
-		"kenney_impact_metal_heavy_000.ogg",
-		"kenney_impact_metal_heavy_001.ogg",
-		"kenney_impact_metal_heavy_002.ogg",
-	],
-	"reload_start": ["fd_dsdbopn.wav"],
-	"reload_done": ["fd_dsdbload.wav", "fd_dssgcock.wav"],
+	"shotgun_blast": ["studio_shotgun_01.wav"],
+	"revolver_shot": ["studio_revolver_01.wav"],
+	"machinegun_shot": ["studio_mg_01.wav", "studio_mg_02.wav", "studio_mg_03.wav"],
+	"crossbow_twang": ["studio_crossbow_01.wav", "studio_crossbow_02.wav", "studio_crossbow_03.wav"],
+	"mortar_launch": ["studio_mortar_launch_01.wav"],
+	"mortar_explode": ["studio_explode_01.wav", "studio_explode_02.wav"],
+	"astral_cast": ["studio_astral_cast_01.wav"],
+	"astral_chain": ["studio_astral_chain_01.wav"],
+	"mace_swing": ["studio_mace_swing_01.wav", "studio_mace_swing_02.wav"],
+	"mace_hit": ["studio_mace_hit_01.wav", "studio_mace_hit_02.wav"],
+	"reload_start": ["studio_reload_start_01.wav"],
+	"reload_done": ["studio_reload_done_01.wav", "studio_reload_done_02.wav"],
 	# Enemies & bosses
-	"skel_rattle": ["fd_dsskeact.wav"],
-	"brute_roar": ["fd_dskntsit.wav", "fd_dsbrssit.wav"],
-	"hound_snarl": ["fd_dssgtsit.wav", "fd_dsdmact.wav"],
-	"imp_screech": ["fd_dsbgsit1.wav", "fd_dsbgsit2.wav"],
-	"boss_roar": ["fd_dscybsit.wav", "fd_dsbossit.wav"],
-	"enemy_hit": [
-		"kenney_impact_punch_medium_000.ogg",
-		"kenney_impact_punch_medium_001.ogg",
-		"kenney_impact_punch_medium_002.ogg",
-	],
-	"headshot_crunch": [
-		"kenney_impact_mining_000.ogg",
-		"kenney_impact_mining_001.ogg",
-		"kenney_impact_mining_002.ogg",
-	],
-	"enemy_death": ["fd_dsbgdth1.wav", "fd_dskntdth.wav"],
-	"death_explode": ["fd_dsslop.wav"],
-	"death_burn": ["fd_dsflame.wav"],
-	"death_melt": ["fd_dsfirxpl.wav"],
-	"death_shatter": [
-		"kenney_impact_glass_medium_000.ogg",
-		"kenney_impact_glass_medium_001.ogg",
-		"kenney_impact_glass_medium_002.ogg",
-	],
-	# Player, world & UI
-	"player_hurt": ["fd_dsplpain.wav"],
-	"pickup_chime": ["fd_dsitemup.wav"],
-	"key_chime": ["fd_dsgetpow.wav"],
-	"weapon_unlock": ["fd_dswpnup.wav"],
-	"gate_locked": ["fd_dsnoway.wav"],
-	"urn_shatter": [
-		"kenney_impact_glass_heavy_000.ogg",
-		"kenney_impact_glass_heavy_001.ogg",
-		"kenney_impact_glass_heavy_002.ogg",
-	],
-	"spike_trap": [
-		"kenney_impact_metal_medium_000.ogg",
-		"kenney_impact_metal_medium_001.ogg",
-		"kenney_impact_metal_medium_002.ogg",
-	],
+	"skel_rattle": ["studio_skel_rattle_01.wav"],
+	"brute_roar": ["studio_brute_roar_01.wav"],
+	"hound_snarl": ["studio_hound_snarl_01.wav"],
+	"imp_screech": ["studio_imp_screech_01.wav", "studio_imp_screech_02.wav"],
+	"boss_roar": ["studio_boss_roar_01.wav", "studio_boss_roar_02.wav"],
+	"boss_braam": ["studio_boss_braam_01.wav"],
+	"enemy_hit": ["studio_enemy_hit_01.wav", "studio_enemy_hit_02.wav"],
+	"headshot_crunch": ["studio_headshot_01.wav"],
+	"enemy_death": ["studio_enemy_death_01.wav", "studio_enemy_death_02.wav"],
+	"death_explode": ["studio_death_explode_01.wav", "studio_explode_02.wav"],
+	"death_burn": ["studio_death_burn_01.wav"],
+	"death_melt": ["studio_death_melt_01.wav"],
+	"death_shatter": ["studio_death_shatter_01.wav", "studio_death_shatter_02.wav"],
+	# Player, world, weather & UI
+	"player_hurt": ["studio_player_hurt_01.wav"],
+	"pickup_chime": ["studio_pickup_01.wav"],
+	"key_chime": ["studio_key_chime_01.wav"],
+	"weapon_unlock": ["studio_weapon_unlock_01.wav"],
+	"gate_locked": ["studio_gate_locked_01.wav"],
+	"urn_shatter": ["studio_urn_shatter_01.wav"],
+	"spike_trap": ["studio_spike_trap_01.wav"],
+	"storm_thunder": ["studio_storm_thunder_01.wav"],
 }
 
 # Per-cue mix trim (dB) applied when playing external recordings so levels stay balanced
 const EXTERNAL_GAIN_DB := {
 	"shotgun_blast": -1.5,
-	"machinegun_shot": -3.5,
-	"revolver_shot": -1.0,
-	"astral_cast": -2.0,
+	"machinegun_shot": -4.0,
+	"revolver_shot": -1.5,
+	"crossbow_twang": -2.5,
+	"mortar_launch": -2.0,
+	"astral_cast": -2.5,
+	"astral_chain": -2.0,
 	"mortar_explode": -1.5,
-	"mace_hit": 1.5,
-	"enemy_hit": 1.5,
-	"headshot_crunch": 2.0,
-	"urn_shatter": 1.0,
+	"mace_hit": -1.0,
+	"enemy_hit": -2.5,
+	"headshot_crunch": -1.5,
+	"urn_shatter": -2.0,
+	"boss_braam": -3.0,
+	"storm_thunder": -4.5,
 }
 
 static var _cached_streams: Dictionary = {}
@@ -156,14 +139,14 @@ func _ready() -> void:
 	if _headless:
 		return
 
+	_ensure_external_loaded()
+	_external = _cached_external
+
 	if _cached_streams.is_empty():
 		_bake_all_samples()
 		_cached_streams = _streams
 	else:
 		_streams = _cached_streams
-
-	_ensure_external_loaded()
-	_external = _cached_external
 
 	var sfx_bus := "SFX" if AudioServer.get_bus_index("SFX") != -1 else "Master"
 
@@ -293,13 +276,44 @@ func play_2d(sname: String, pitch_jitter: float = 0.08, vol_db: float = -3.0) ->
 	p.play()
 
 
+static func compute_occlusion(world: World3D, listener_pos: Vector3, src_pos: Vector3) -> float:
+	if world == null:
+		return 0.0
+	var space := world.direct_space_state
+	if space == null:
+		return 0.0
+	var a := src_pos + Vector3(0.0, 0.45, 0.0)
+	var b := listener_pos
+	if a.distance_squared_to(b) < 0.25:
+		return 0.0
+	# Direct center acoustic ray (World layer 1 = walls, closed doors, pillars, gates)
+	var q0 := PhysicsRayQueryParameters3D.create(a, b, 1)
+	if space.intersect_ray(q0).is_empty():
+		return 0.0
+	# Check two lateral diffraction probes around corners/doorways
+	var dir := (b - a).normalized()
+	var right := dir.cross(Vector3.UP)
+	if right.length_squared() < 0.01:
+		right = Vector3.RIGHT
+	else:
+		right = right.normalized()
+	var blocked := 1
+	for off in [right * 0.75, -right * 0.75]:
+		var qd := PhysicsRayQueryParameters3D.create(a + off, b, 1)
+		if not space.intersect_ray(qd).is_empty():
+			blocked += 1
+	# 1.0 = completely behind solid walls/closed blast doors, 0.5 = partial corner diffraction
+	return 1.0 if blocked >= 3 else 0.5
+
+
 func play_3d(sname: String, pos: Vector3, pitch_jitter: float = 0.10, vol_db: float = -1.0) -> void:
 	if _headless or (not _streams.has(sname) and not _external.has(sname)):
 		return
 	# Cull distant off-screen 3D sounds beyond attenuation range so they don't steal voices
 	var vp := get_viewport()
+	var cam: Camera3D = null
 	if vp != null:
-		var cam := vp.get_camera_3d()
+		cam = vp.get_camera_3d()
 		if cam != null and cam.global_position.distance_squared_to(pos) > MAX_3D_CULL_DIST * MAX_3D_CULL_DIST:
 			return
 	var now_ms := Time.get_ticks_msec()
@@ -313,13 +327,21 @@ func play_3d(sname: String, pos: Vector3, pitch_jitter: float = 0.10, vol_db: fl
 	if stream == null:
 		return
 	var trim_db: float = float(EXTERNAL_GAIN_DB.get(sname, 0.0)) if _external.has(sname) else 0.0
+	var occ := 0.0
+	if cam != null and vp != null:
+		occ = compute_occlusion(vp.find_world_3d(), cam.global_position, pos)
+	var occ_db := -6.5 if occ >= 0.9 else (-2.5 if occ >= 0.4 else 0.0)
 	var p := _players_3d[slot]
+	if occ >= 0.4 and AudioServer.get_bus_index("SFX_Occluded") != -1:
+		p.bus = "SFX_Occluded"
+	else:
+		p.bus = "SFX" if AudioServer.get_bus_index("SFX") != -1 else "Master"
 	_prio_3d[slot] = prio
 	_start_3d[slot] = now_ms
 	p.global_position = pos
 	p.stream = stream
 	p.pitch_scale = randf_range(1.0 - pitch_jitter, 1.0 + pitch_jitter)
-	p.volume_db = minf(vol_db + trim_db, 1.5)
+	p.volume_db = minf(vol_db + trim_db + occ_db, 1.5)
 	p.play()
 
 
@@ -344,26 +366,49 @@ func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
 	return wav
 
 
+func _bake_if_missing(sname: String, duration: float, fn: Callable) -> void:
+	if _cached_external.has(sname):
+		return
+	_streams[sname] = _bake_sample(duration, fn)
+
+
 func _bake_all_samples() -> void:
-	# 1. Mace swing (low whoosh + iron ring)
-	_streams["mace_swing"] = _bake_sample(0.24, func(t: float, _dt: float, st: Dictionary) -> float:
+	# Studio layered Foley cues (always baked fast if not overridden externally)
+	_bake_if_missing("casing_clink", 0.14, func(t: float, _dt: float, _st: Dictionary) -> float:
+		var tap1: float = (sin(t * TAU * 3120.0) * 0.55 + sin(t * TAU * 4890.0) * 0.35 + sin(t * TAU * 6450.0) * 0.20) * exp(-t * 48.0)
+		var tap2: float = 0.0
+		if t > 0.048:
+			var t2: float = t - 0.048
+			tap2 = (sin(t2 * TAU * 3340.0) * 0.45 + sin(t2 * TAU * 5120.0) * 0.25) * exp(-t2 * 64.0) * 0.55
+		return (tap1 + tap2) * 0.48
+	)
+	_bake_if_missing("bullet_whiz", 0.18, func(t: float, _dt: float, st: Dictionary) -> float:
+		var env: float = sin(minf(1.0, t / 0.18) * PI)
+		var n: float = _nrand()
+		st.lp = lerpf(float(st.lp), n, 0.24)
+		var snap: float = (n - float(st.lp)) * env * 0.65
+		var doppler: float = sin(t * TAU * (980.0 * exp(-t * 8.5))) * env * 0.26
+		return (snap + doppler) * 0.72
+	)
+	_bake_if_missing("sub_punch", 0.16, func(t: float, _dt: float, _st: Dictionary) -> float:
+		return sin(t * TAU * (68.0 * exp(-t * 9.0) + 30.0)) * exp(-t * 22.0) * 0.85
+	)
+
+	# Skip baking procedural fallbacks for cues already provided by external recordings!
+	_bake_if_missing("mace_swing", 0.24, func(t: float, _dt: float, st: Dictionary) -> float:
 		var env: float = sin(minf(1.0, t / 0.24) * PI)
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.08 + 0.12 * env)
 		return (float(st.lp) * 0.7 + sin(t * TAU * (210.0 - t * 280.0)) * 0.22) * env * 0.78
 	)
-
-	# 2. Mace impact (heavy bone/iron crunch)
-	_streams["mace_hit"] = _bake_sample(0.26, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("mace_hit", 0.26, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.28)
 		var thud: float = sin(t * TAU * (135.0 * exp(-t * 14.0))) * exp(-t * 18.0)
 		var clang: float = (sin(t * TAU * 740.0) + 0.5 * sin(t * TAU * 1190.0)) * exp(-t * 28.0) * 0.35
 		return (thud * 0.85 + float(st.lp) * exp(-t * 22.0) * 0.65 + clang) * 0.92
 	)
-
-	# 3. Twin-barrel shotgun blast (punchy sub + crack + tail)
-	_streams["shotgun_blast"] = _bake_sample(0.52, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("shotgun_blast", 0.52, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.18)
 		var crack: float = n * exp(-t * 36.0) * 0.85
@@ -371,65 +416,53 @@ func _bake_all_samples() -> void:
 		var tail: float = float(st.lp) * exp(-t * 6.2) * 0.62
 		return tanh((crack + boom + tail) * 1.4) * 0.95
 	)
-
-	# 4. Hellfire crossbow twang + sizzle
-	_streams["crossbow_twang"] = _bake_sample(0.22, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("crossbow_twang", 0.22, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var n: float = _nrand()
 		var string_s: float = sin(t * TAU * (340.0 - t * 420.0)) * exp(-t * 22.0) * 0.65
 		var click: float = n * exp(-t * 65.0) * 0.55
 		var ember: float = n * exp(-t * 14.0) * 0.25
 		return (string_s + click + ember) * 0.88
 	)
-
-	# 5. Arcane mortar launch (deep pneumatic thump + arcane sweep)
-	_streams["mortar_launch"] = _bake_sample(0.42, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("mortar_launch", 0.42, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.10)
 		var thump: float = sin(t * TAU * (110.0 * exp(-t * 5.0))) * exp(-t * 8.0) * 0.85
 		var chime: float = sin(t * TAU * (320.0 + t * 520.0)) * exp(-t * 9.0) * 0.32
 		return tanh((thump + float(st.lp) * exp(-t * 10.0) * 0.5 + chime) * 1.2) * 0.90
 	)
-
-	# 6. Mortar / fireball explosion
-	_streams["mortar_explode"] = _bake_sample(0.72, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("mortar_explode", 0.72, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.09)
 		var sub: float = sin(t * TAU * (62.0 * exp(-t * 3.5))) * exp(-t * 4.2) * 0.95
 		var blast: float = (float(st.lp) * 0.85 + n * 0.35 * exp(-t * 14.0)) * exp(-t * 3.8)
 		return tanh((sub + blast) * 1.6) * 0.96
 	)
-
-	# 7. Enemy vocals & telegraphs (dual-formant synthesis)
-	_streams["skel_rattle"] = _bake_sample(0.28, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("skel_rattle", 0.28, func(t: float, _dt: float, st: Dictionary) -> float:
 		var pulse: float = 0.5 + 0.5 * sin(t * TAU * 32.0)
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.38)
 		var clack: float = sin(t * TAU * 920.0) * exp(-fmod(t, 0.065) * 45.0) * 0.45
 		return (float(st.lp) * pulse * 0.5 + clack) * exp(-t * 6.0) * 0.85
 	)
-
-	_streams["brute_roar"] = _bake_sample(0.55, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("brute_roar", 0.55, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var f0: float = 68.0 - t * 18.0
 		var saw: float = fmod(t * f0, 1.0) * 2.0 - 1.0
 		var form: float = sin(t * TAU * 280.0) * 0.5 + sin(t * TAU * 560.0) * 0.35
 		var env: float = sin(minf(1.0, t / 0.55) * PI)
 		return tanh((saw * 0.65 + form * saw * 0.7 + _nrand() * 0.25) * 1.5) * env * 0.85
 	)
-
-	_streams["hound_snarl"] = _bake_sample(0.32, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("hound_snarl", 0.32, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var f0: float = 155.0 + sin(t * TAU * 24.0) * 25.0
 		var saw: float = fmod(t * f0, 1.0) * 2.0 - 1.0
 		var env: float = sin(minf(1.0, t / 0.32) * PI)
 		return tanh((saw * 0.7 + _nrand() * 0.4) * 1.4) * env * 0.82
 	)
-
-	_streams["imp_screech"] = _bake_sample(0.36, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("imp_screech", 0.36, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var f0: float = 540.0 + sin(t * TAU * 18.0) * 90.0 - t * 380.0
 		var env: float = sin(minf(1.0, t / 0.36) * PI)
 		return (sin(t * TAU * f0) * 0.55 + sin(t * TAU * f0 * 1.52) * 0.35 + _nrand() * 0.18) * env * 0.78
 	)
-
-	_streams["boss_roar"] = _bake_sample(0.85, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("boss_roar", 0.85, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var f0: float = 52.0 - t * 12.0
 		var saw: float = fmod(t * f0, 1.0) * 2.0 - 1.0
 		var sub: float = sin(t * TAU * 42.0) * 0.6
@@ -437,77 +470,63 @@ func _bake_all_samples() -> void:
 		var env: float = sin(minf(1.0, t / 0.85) * PI)
 		return tanh((saw * 0.6 + sub + form + _nrand() * 0.32) * 1.7) * env * 0.95
 	)
-
-	# 8. Hit / Death / Player / Pickups
-	_streams["enemy_hit"] = _bake_sample(0.14, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("enemy_hit", 0.14, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.32)
 		return (float(st.lp) * 0.8 + sin(t * TAU * 240.0) * 0.35) * exp(-t * 28.0) * 0.85
 	)
-
-	_streams["enemy_death"] = _bake_sample(0.42, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("enemy_death", 0.42, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.20)
 		var drop: float = sin(t * TAU * (190.0 * exp(-t * 4.5))) * exp(-t * 6.5) * 0.75
 		return (drop + float(st.lp) * exp(-t * 9.0) * 0.6) * 0.88
 	)
-
-	_streams["player_hurt"] = _bake_sample(0.24, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("player_hurt", 0.24, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.16)
 		var thud: float = sin(t * TAU * (115.0 * exp(-t * 8.0))) * exp(-t * 12.0)
 		return (thud * 0.85 + float(st.lp) * exp(-t * 16.0) * 0.55) * 0.90
 	)
-
-	_streams["player_dash"] = _bake_sample(0.18, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("player_dash", 0.18, func(t: float, _dt: float, st: Dictionary) -> float:
 		var env: float = sin(minf(1.0, t / 0.18) * PI)
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.14)
 		return float(st.lp) * env * 0.72
 	)
-
-	_streams["lava_sizzle"] = _bake_sample(0.26, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("lava_sizzle", 0.26, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var n: float = _nrand()
 		return n * exp(-t * 10.0) * 0.55
 	)
-
-	_streams["pickup_chime"] = _bake_sample(0.32, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("pickup_chime", 0.32, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var f: float = 587.33 if t < 0.11 else 880.0
 		return (sin(t * TAU * f) * 0.55 + sin(t * TAU * f * 2.0) * 0.2) * exp(-t * 8.5) * 0.75
 	)
-
-	_streams["key_chime"] = _bake_sample(0.58, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("key_chime", 0.58, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var f: float = 523.25 if t < 0.14 else (659.25 if t < 0.28 else 1046.5)
 		return (sin(t * TAU * f) * 0.55 + sin(t * TAU * f * 1.5) * 0.25) * exp(-t * 4.5) * 0.82
 	)
-
-	_streams["gate_locked"] = _bake_sample(0.24, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("gate_locked", 0.24, func(t: float, _dt: float, _st: Dictionary) -> float:
 		return (sin(t * TAU * 150.0) + 0.5 * sin(t * TAU * 215.0)) * exp(-t * 16.0) * 0.75
 	)
-
-	_streams["headshot_crunch"] = _bake_sample(0.20, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("headshot_crunch", 0.20, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.48)
 		var ping: float = (sin(t * TAU * 1380.0) + 0.5 * sin(t * TAU * 2070.0)) * exp(-t * 24.0) * 0.42
 		var crack: float = float(st.lp) * exp(-t * 32.0) * 0.85
 		return (crack + ping) * 0.92
 	)
-
-	_streams["urn_shatter"] = _bake_sample(0.36, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("urn_shatter", 0.36, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.45)
 		var clink: float = (sin(t * TAU * 1620.0) + sin(t * TAU * 2410.0) * 0.6) * exp(-t * 16.0) * 0.35
 		return (float(st.lp) * exp(-t * 14.0) * 0.75 + clink) * 0.85
 	)
-
-	_streams["spike_trap"] = _bake_sample(0.28, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("spike_trap", 0.28, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var n: float = _nrand()
 		var clang: float = (sin(t * TAU * 540.0) + 0.6 * sin(t * TAU * 1120.0)) * exp(-t * 18.0) * 0.55
 		return (clang + n * exp(-t * 38.0) * 0.45) * 0.88
 	)
-
-	# 9. Flashy randomized enemy death SFX
-	_streams["death_explode"] = _bake_sample(0.58, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("death_explode", 0.58, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.14)
 		var sub: float = sin(t * TAU * (78.0 * exp(-t * 5.2))) * exp(-t * 5.8) * 0.95
@@ -515,8 +534,7 @@ func _bake_all_samples() -> void:
 		var debris: float = float(st.lp) * exp(-t * 5.2) * 0.72
 		return tanh((sub + crunch + debris) * 1.5) * 0.94
 	)
-
-	_streams["death_burn"] = _bake_sample(0.95, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("death_burn", 0.95, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.22)
 		var whoosh: float = float(st.lp) * sin(minf(1.0, t / 0.35) * PI) * 0.75
@@ -524,8 +542,7 @@ func _bake_all_samples() -> void:
 		var hiss: float = n * 0.28 * exp(-t * 2.8)
 		return tanh((whoosh + crackle + hiss) * 1.25) * 0.86
 	)
-
-	_streams["death_melt"] = _bake_sample(0.90, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("death_melt", 0.90, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.18)
 		var bubble_f: float = 160.0 + 110.0 * sin(t * TAU * 9.5) + 75.0 * sin(t * TAU * 15.0)
@@ -533,8 +550,7 @@ func _bake_all_samples() -> void:
 		var sizzle: float = (n * 0.35 + float(st.lp) * 0.45) * exp(-t * 2.1)
 		return tanh((squelch + sizzle) * 1.3) * 0.84
 	)
-
-	_streams["death_shatter"] = _bake_sample(0.62, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("death_shatter", 0.62, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.42)
 		var chime: float = (sin(t * TAU * 1480.0) + 0.7 * sin(t * TAU * 2210.0) + 0.5 * sin(t * TAU * 3140.0)) * exp(-t * 7.5) * 0.42
@@ -542,9 +558,7 @@ func _bake_all_samples() -> void:
 		var sweep: float = sin(t * TAU * (620.0 - t * 480.0)) * exp(-t * 6.0) * 0.35
 		return tanh((chime + crack + sweep) * 1.3) * 0.90
 	)
-
-	# 10. New Arsenal Weapons & Reload SFX
-	_streams["revolver_shot"] = _bake_sample(0.32, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("revolver_shot", 0.32, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.25)
 		var snap: float = n * exp(-t * 42.0) * 0.92
@@ -553,8 +567,7 @@ func _bake_all_samples() -> void:
 		var tail: float = float(st.lp) * exp(-t * 10.0) * 0.48
 		return tanh((snap + punch + ring + tail) * 1.35) * 0.92
 	)
-
-	_streams["machinegun_shot"] = _bake_sample(0.14, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("machinegun_shot", 0.14, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.32)
 		var bark: float = n * exp(-t * 58.0) * 0.85
@@ -562,8 +575,7 @@ func _bake_all_samples() -> void:
 		var mech: float = sin(t * TAU * 920.0) * exp(-t * 45.0) * 0.24
 		return tanh((bark + thump + mech + float(st.lp) * exp(-t * 22.0) * 0.35) * 1.3) * 0.84
 	)
-
-	_streams["astral_cast"] = _bake_sample(0.68, func(t: float, _dt: float, st: Dictionary) -> float:
+	_bake_if_missing("astral_cast", 0.68, func(t: float, _dt: float, st: Dictionary) -> float:
 		var n: float = _nrand()
 		st.lp = lerpf(float(st.lp), n, 0.16)
 		var bass: float = sin(t * TAU * (95.0 * exp(-t * 3.5))) * exp(-t * 4.2) * 0.82
@@ -571,29 +583,25 @@ func _bake_all_samples() -> void:
 		var whoosh: float = float(st.lp) * exp(-t * 5.0) * 0.45
 		return tanh((bass + shimmer + whoosh) * 1.25) * 0.92
 	)
-
-	_streams["astral_chain"] = _bake_sample(0.28, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("astral_chain", 0.28, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var n: float = _nrand()
 		var zap: float = sin(t * TAU * (1680.0 + 420.0 * sin(t * TAU * 48.0))) * exp(-t * 14.0) * 0.45
 		var crackle: float = (n if absf(n) > 0.55 else 0.0) * exp(-t * 12.0) * 0.65
 		return tanh((zap + crackle) * 1.35) * 0.86
 	)
-
-	_streams["reload_start"] = _bake_sample(0.18, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("reload_start", 0.18, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var click1: float = (sin(t * TAU * 860.0) + 0.6 * sin(t * TAU * 1540.0)) * exp(-t * 48.0) * 0.55
 		var slide: float = _nrand() * exp(-t * 24.0) * 0.35
 		return (click1 + slide) * 0.85
 	)
-
-	_streams["reload_done"] = _bake_sample(0.24, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("reload_done", 0.24, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var c1: float = sin(t * TAU * 620.0) * exp(-t * 42.0) * 0.45
 		var t2: float = maxf(0.0, t - 0.075)
 		var c2: float = (sin(t2 * TAU * 980.0) + 0.5 * sin(t2 * TAU * 1720.0)) * exp(-t2 * 36.0) * (0.65 if t >= 0.075 else 0.0)
 		var thud: float = sin(t2 * TAU * 150.0) * exp(-t2 * 30.0) * (0.50 if t >= 0.075 else 0.0)
 		return (c1 + c2 + thud) * 0.88
 	)
-
-	_streams["weapon_unlock"] = _bake_sample(0.72, func(t: float, _dt: float, _st: Dictionary) -> float:
+	_bake_if_missing("weapon_unlock", 0.72, func(t: float, _dt: float, _st: Dictionary) -> float:
 		var env: float = minf(1.0, t * 24.0) * exp(-t * 3.2)
 		var chord: float = (
 			sin(t * TAU * 440.0) * 0.40 +

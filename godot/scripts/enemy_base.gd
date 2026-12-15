@@ -22,14 +22,14 @@ const CONFIG := {
 	Archetype.SKELETON_WARRIOR: {
 		"name": "Skeleton Warrior",
 		"model": "res://models/skeleton-animated/source/Skeleton animated.fbx",
-		"hp": 72.0, "speed": 4.4, "damage": 14.0, "range": 2.35, "preferred": 1.8,
+		"hp": 95.0, "speed": 4.4, "damage": 17.0, "range": 2.35, "preferred": 1.8,
 		"telegraph": 0.42, "cooldown": 1.1, "radius": 0.48, "height": 1.85,
 		"ranged": false, "flying": false, "sound": "skel_rattle", "gib_col": Color(0.76, 0.72, 0.62),
 	},
 	Archetype.BONE_ARCHER: {
 		"name": "Bone Archer",
 		"model": "res://models/skeleton-animated/source/Skeleton animated.fbx",
-		"hp": 58.0, "speed": 4.2, "damage": 13.0, "range": 19.0, "preferred": 11.0,
+		"hp": 78.0, "speed": 4.2, "damage": 16.0, "range": 19.0, "preferred": 11.0,
 		"telegraph": 0.55, "cooldown": 1.85, "radius": 0.45, "height": 1.85,
 		"ranged": true, "flying": false, "sound": "skel_rattle", "gib_col": Color(0.72, 0.70, 0.60),
 		"proj_col": Color(0.25, 1.0, 0.48), "proj_spd": 22.0, "proj_bolt": true,
@@ -37,21 +37,21 @@ const CONFIG := {
 	Archetype.STONE_BRUTE: {
 		"name": "Stone Brute",
 		"model": "res://assets/models/enemies/stone_brute.glb",
-		"hp": 190.0, "speed": 3.1, "damage": 26.0, "range": 3.0, "preferred": 2.2,
+		"hp": 260.0, "speed": 3.1, "damage": 30.0, "range": 3.0, "preferred": 2.2,
 		"telegraph": 0.62, "cooldown": 1.75, "radius": 0.78, "height": 2.25,
 		"ranged": false, "flying": false, "sound": "brute_roar", "gib_col": Color(0.36, 0.34, 0.32),
 	},
 	Archetype.CRYPT_HOUND: {
 		"name": "Crypt Hound",
 		"model": "res://assets/models/enemies/crypt_hound.glb",
-		"hp": 52.0, "speed": 6.6, "damage": 11.0, "range": 2.25, "preferred": 1.6,
+		"hp": 70.0, "speed": 6.6, "damage": 14.0, "range": 2.25, "preferred": 1.6,
 		"telegraph": 0.28, "cooldown": 0.95, "radius": 0.48, "height": 1.05,
 		"ranged": false, "flying": false, "sound": "hound_snarl", "gib_col": Color(0.45, 0.12, 0.10),
 	},
 	Archetype.FLOATING_IMP: {
 		"name": "Floating Imp",
 		"model": "res://assets/models/enemies/floating_imp.glb",
-		"hp": 76.0, "speed": 4.2, "damage": 15.0, "range": 21.0, "preferred": 10.5,
+		"hp": 105.0, "speed": 4.2, "damage": 18.0, "range": 21.0, "preferred": 10.5,
 		"telegraph": 0.52, "cooldown": 1.95, "radius": 0.50, "height": 1.95,
 		"ranged": true, "flying": true, "sound": "imp_screech", "gib_col": Color(0.55, 0.14, 0.12),
 		"proj_col": Color(1.0, 0.45, 0.08), "proj_spd": 16.5, "proj_bolt": false,
@@ -59,7 +59,7 @@ const CONFIG := {
 	Archetype.PIT_FIEND: {
 		"name": "Pit Fiend, Lord of Ash",
 		"model": "res://assets/models/enemies/pit_fiend.glb",
-		"hp": 640.0, "speed": 4.0, "damage": 30.0, "range": 22.0, "preferred": 4.5,
+		"hp": 780.0, "speed": 4.0, "damage": 34.0, "range": 22.0, "preferred": 4.5,
 		"telegraph": 0.58, "cooldown": 1.45, "radius": 0.95, "height": 2.95,
 		"ranged": true, "flying": false, "sound": "boss_roar", "gib_col": Color(0.42, 0.08, 0.06),
 		"proj_col": Color(1.0, 0.28, 0.04), "proj_spd": 18.0, "proj_bolt": false,
@@ -67,7 +67,7 @@ const CONFIG := {
 	Archetype.ASHEN_OVERLORD: {
 		"name": "Malakor, the Ashen Overlord",
 		"model": "res://assets/models/enemies/ashen_overlord.glb",
-		"hp": 1350.0, "speed": 4.4, "damage": 36.0, "range": 26.0, "preferred": 5.5,
+		"hp": 1550.0, "speed": 4.4, "damage": 40.0, "range": 26.0, "preferred": 5.5,
 		"telegraph": 0.54, "cooldown": 1.25, "radius": 1.15, "height": 3.55,
 		"ranged": true, "flying": false, "sound": "boss_roar", "gib_col": Color(0.32, 0.04, 0.06),
 		"proj_col": Color(1.0, 0.18, 0.04), "proj_spd": 20.5, "proj_bolt": false,
@@ -75,7 +75,7 @@ const CONFIG := {
 	Archetype.ASHEN_ACOLYTE: {
 		"name": "Ashen Acolyte",
 		"model": "res://assets/models/enemies/ashen_acolyte.glb",
-		"hp": 68.0, "speed": 3.6, "damage": 12.0, "range": 17.5, "preferred": 12.5,
+		"hp": 92.0, "speed": 3.6, "damage": 15.0, "range": 17.5, "preferred": 12.5,
 		"telegraph": 0.55, "cooldown": 2.20, "radius": 0.46, "height": 1.88,
 		"ranged": true, "flying": false, "sound": "imp_screech", "gib_col": Color(0.58, 0.14, 0.16),
 		"proj_col": Color(1.0, 0.22, 0.28), "proj_spd": 17.0, "proj_bolt": false,
@@ -150,9 +150,23 @@ var _guard_timer: float = 0.0
 var _burn_timer: float = 0.0
 var _burn_dps: float = 0.0
 var _burn_tick: float = 0.0
+var _freeze_timer: float = 0.0
+var _cripple_timer: float = 0.0
+var _death_vel: Vector3 = Vector3.ZERO
+var _death_floor_y: float = 0.0
+var _death_tumble: float = 0.0
 var _buff_timer: float = 0.0
 var _summon_cd: float = 6.0
 var _teleport_cd: float = 5.5
+var _charge_cd: float = 4.5
+var _brute_charging: bool = false
+var _brute_charge_t: float = 0.0
+var _brute_charge_dir: Vector3 = Vector3.ZERO
+var _phase2_triggered: bool = false
+var _archer_glint_done: bool = false
+var _wake_hesitate: float = 0.0
+var _nav_agent: NavigationAgent3D = null
+var _nav_refresh_t: float = 0.0
 
 
 func setup(p_archetype: int, p_pos: Vector3, p_sector_id: int, p_force_boss: bool = false, p_boss_name: String = "", p_hp_mult: float = 1.0, p_boss_role: String = "") -> void:
@@ -211,14 +225,32 @@ func setup(p_archetype: int, p_pos: Vector3, p_sector_id: int, p_force_boss: boo
 	_tele_light.shadow_enabled = false
 	add_child(_tele_light)
 
+	if not bool(_cfg.flying):
+		_nav_agent = NavigationAgent3D.new()
+		_nav_agent.path_desired_distance = 0.65
+		_nav_agent.target_desired_distance = 0.90
+		_nav_agent.path_max_distance = 2.0
+		add_child(_nav_agent)
 
-func wake_up() -> void:
+
+func wake_up(delay_sec: float = 0.0) -> void:
 	if state == State.DORMANT:
 		state = State.CHASE
+		if not is_boss:
+			_wake_hesitate = maxf(0.0, delay_sec)
+			_attack_cd = maxf(_attack_cd, delay_sec + randf_range(0.45, 0.90))
 		if combat_audio:
-			combat_audio.play_3d(String(_cfg.sound), global_position, 0.12, 0.0 if is_boss else -3.0)
+			combat_audio.play_3d(String(_cfg.sound), global_position, 0.12, 0.5 if is_boss else -3.0)
 		if is_boss:
 			emit_signal("boss_hp_changed", hp, max_hp, display_name)
+			if combat_audio:
+				combat_audio.play_2d("boss_braam", 0.04, -3.5)
+			if player:
+				player.add_screen_shake(0.36)
+			if combat_manager:
+				combat_manager.spawn_spark_burst(global_position + Vector3(0, 1.8, 0), Vector3.UP, Color(_cfg.get("proj_col", Color(1.0, 0.38, 0.10))), 28, 0.55)
+			if encounter_manager and encounter_manager.has_signal("banner_requested"):
+				encounter_manager.emit_signal("banner_requested", "%s AWAKENS!" % display_name.to_upper(), 3.0)
 
 
 func get_limb_names() -> Array:
@@ -1181,10 +1213,63 @@ func _apply_enemy_pbr_recursive(node: Node) -> void:
 		_apply_enemy_pbr_recursive(c)
 
 
-func is_headshot_pos(hit_pos: Vector3) -> bool:
-	if hit_pos == Vector3.ZERO or archetype == Archetype.CRYPT_HOUND:
+func _get_head_world_pos() -> Vector3:
+	if _bip_skel != null and _bip_bones.has("Bip01_Head1"):
+		return _bip_skel.to_global(_bip_skel.get_bone_global_pose(_bip_bones["Bip01_Head1"]).origin)
+	if _quad_skel != null and _quad_bones.has("Head"):
+		return _quad_skel.to_global(_quad_skel.get_bone_global_pose(_quad_bones["Head"]).origin)
+	if _demon_skel != null and _demon_bones.has("DemonHead"):
+		return _demon_skel.to_global(_demon_skel.get_bone_global_pose(_demon_bones["DemonHead"]).origin)
+	if _imp_skel != null and _imp_bones.has("ImpHead"):
+		return _imp_skel.to_global(_imp_skel.get_bone_global_pose(_imp_bones["ImpHead"]).origin)
+	if _limbs.has("Head") and is_instance_valid(_limbs["Head"]):
+		return (_limbs["Head"] as Node3D).global_position
+	return global_position + Vector3(0.0, float(_cfg.height) * 0.84, 0.0)
+
+
+func is_headshot_pos(hit_pos: Vector3, ray_dir: Vector3 = Vector3.ZERO) -> bool:
+	if hit_pos == Vector3.ZERO:
 		return false
-	return hit_pos.y >= global_position.y + float(_cfg.height) * 0.72
+	var head_p := _get_head_world_pos()
+	var rad: float = float(_cfg.radius)
+	var h: float = float(_cfg.height)
+	# Compute lateral (perpendicular) offset from incoming shot ray so capsule surface depth doesn't break center skull shots
+	var lat_off: float
+	var flat_ray := Vector2(ray_dir.x, ray_dir.z)
+	if flat_ray.length_squared() > 0.0001:
+		flat_ray = flat_ray.normalized()
+		var rel_h := Vector2(hit_pos.x - head_p.x, hit_pos.z - head_p.z)
+		lat_off = absf(rel_h.x * flat_ray.y - rel_h.y * flat_ray.x)
+	else:
+		lat_off = Vector2(hit_pos.x - head_p.x, hit_pos.z - head_p.z).length()
+
+	var skull_lat_lim := 0.38 if is_boss else (0.30 if archetype == Archetype.CRYPT_HOUND else maxf(0.24, rad * 0.54))
+	if archetype == Archetype.CRYPT_HOUND:
+		var max_3d := maxf(0.56, rad + 0.16)
+		return lat_off <= skull_lat_lim and absf(hit_pos.y - head_p.y) <= 0.28 and hit_pos.distance_to(head_p) <= max_3d
+	if lat_off <= skull_lat_lim and hit_pos.y >= head_p.y - 0.18 and hit_pos.y <= head_p.y + 0.34:
+		return true
+	return lat_off <= skull_lat_lim and hit_pos.y >= global_position.y + h * 0.82
+
+
+func resolve_hit_zone(hit_pos: Vector3, ray_dir: Vector3 = Vector3.ZERO) -> String:
+	if hit_pos == Vector3.ZERO:
+		return "torso"
+	if is_headshot_pos(hit_pos, ray_dir):
+		return "head"
+	var h: float = float(_cfg.height)
+	if not bool(_cfg.flying) and hit_pos.y < global_position.y + h * 0.34:
+		return "legs"
+	# Outer silhouette rim (shoulders / arms / grazing edge perpendicular to shot line) deals glancing damage
+	var rad: float = maxf(0.25, float(_cfg.radius))
+	var flat_ray := Vector2(ray_dir.x, ray_dir.z)
+	if flat_ray.length_squared() > 0.0001:
+		flat_ray = flat_ray.normalized()
+		var rel := Vector2(hit_pos.x - global_position.x, hit_pos.z - global_position.z)
+		var lateral := absf(rel.x * flat_ray.y - rel.y * flat_ray.x)
+		if lateral > rad * 0.68:
+			return "glance"
+	return "torso"
 
 
 func apply_burn(dps: float, duration: float) -> void:
@@ -1217,11 +1302,44 @@ func receive_acolyte_heal(amount: float) -> void:
 		combat_manager.spawn_spark_burst(global_position + Vector3(0, float(_cfg.height) * 0.6, 0), Vector3.UP, Color(1.0, 0.24, 0.30), 12, 0.30)
 
 
+func is_frozen() -> bool:
+	return _freeze_timer > 0.0
+
+
+func apply_freeze(duration: float = 4.0) -> void:
+	if state == State.DEAD:
+		return
+	if state == State.DORMANT:
+		wake_up(0.0)
+	_wake_hesitate = 0.0
+	_freeze_timer = maxf(_freeze_timer, duration * (0.52 if is_boss else 1.0))
+	if not is_boss:
+		state = State.STAGGER
+		_state_timer = maxf(_state_timer, _freeze_timer)
+	_tele_light.light_color = Color(0.35, 0.90, 1.0)
+	_tele_light.light_energy = 2.6
+	if combat_manager:
+		combat_manager.spawn_spark_burst(global_position + Vector3(0, float(_cfg.height) * 0.55, 0), Vector3.UP, Color(0.55, 0.95, 1.0), 14, 0.35)
+
+
 func take_damage(amount: float, knockback: Vector3 = Vector3.ZERO, hit_pos: Vector3 = Vector3.ZERO, force_death_style: int = -1) -> bool:
 	if state == State.DEAD:
 		return false
 	if state == State.DORMANT:
-		wake_up()
+		wake_up(0.0)
+	_wake_hesitate = 0.0
+	if MenuUI.crucible_mode and MenuUI.crucible_mutator == 2:
+		amount *= 4.5 # Instagib Glass Cannon mutator!
+
+	# Brittle Frozen Shatter bonus: frozen enemies shatter for 2.2x damage on heavy hits or melee!
+	if _freeze_timer > 0.0:
+		var is_shatter_hit := (amount >= 28.0) or (player != null and player.active_weapon == PlayerExplorer.WeaponId.MACE)
+		if is_shatter_hit:
+			amount *= 2.2
+			_freeze_timer = 0.0
+			force_death_style = DeathStyle.ARCANE_SHATTER
+			if combat_manager:
+				combat_manager.spawn_spark_burst(hit_pos if hit_pos != Vector3.ZERO else global_position + Vector3(0, 1.1, 0), Vector3.UP, Color(0.62, 0.96, 1.0), 22, 0.42)
 
 	if guard_active:
 		var blocked := false
@@ -1237,9 +1355,25 @@ func take_damage(amount: float, knockback: Vector3 = Vector3.ZERO, hit_pos: Vect
 		if blocked and combat_manager:
 			combat_manager.spawn_spark_burst(hit_pos if hit_pos != Vector3.ZERO else global_position + Vector3(0, 1.3, 0), Vector3.UP, Color(0.85, 0.90, 1.0), 10, 0.22)
 
-	var is_crit := is_headshot_pos(hit_pos)
+	var hit_zone := resolve_hit_zone(hit_pos, knockback)
+	var is_crit := (hit_zone == "head")
+	# Skeleton Warrior frontal iron buckler deflects light frontal body shots (bypassed by headshots, flanking, Mace, heavy weapons)
+	if not is_crit and not is_boss and archetype == Archetype.SKELETON_WARRIOR and state == State.CHASE and _freeze_timer <= 0.0 and amount < 40.0:
+		var fwd_s := -global_transform.basis.z
+		var inc_s := Vector3(knockback.x, 0.0, knockback.z)
+		if inc_s.length_squared() > 0.01 and fwd_s.dot(inc_s.normalized()) < -0.25:
+			amount *= 0.42
+			if combat_manager:
+				combat_manager.spawn_spark_burst(hit_pos if hit_pos != Vector3.ZERO else global_position + Vector3(0, 1.15, 0), -inc_s.normalized(), Color(0.95, 0.90, 0.65), 10, 0.20)
+			if combat_audio:
+				combat_audio.play_3d("mace_hit", global_position, 0.14, -5.0)
 	if is_crit:
-		amount *= 1.75
+		amount *= 2.0
+	elif hit_zone == "glance":
+		amount *= 0.58
+	elif hit_zone == "legs" and not is_boss:
+		amount *= 0.72
+		_cripple_timer = maxf(_cripple_timer, 1.60)
 
 	hp = maxf(0.0, hp - amount)
 	_hit_flash = 0.20 if is_crit else 0.14
@@ -1248,18 +1382,35 @@ func take_damage(amount: float, knockback: Vector3 = Vector3.ZERO, hit_pos: Vect
 
 	if is_boss:
 		emit_signal("boss_hp_changed", hp, max_hp, display_name)
+		if not _phase2_triggered and hp > 0.0 and hp <= max_hp * 0.5:
+			_phase2_triggered = true
+			if combat_audio:
+				combat_audio.play_3d("boss_roar", global_position, 0.06, 2.5)
+				combat_audio.play_2d("boss_braam", 0.05, -2.5)
+			if player:
+				player.add_screen_shake(0.50)
+			if combat_manager:
+				combat_manager.spawn_spark_burst(global_position + Vector3(0, 1.8, 0), Vector3.UP, Color(1.0, 0.36, 0.08), 42, 0.65)
+			if encounter_manager and encounter_manager.has_signal("banner_requested"):
+				encounter_manager.emit_signal("banner_requested", "PHASE II — %s ENRAGED!" % display_name.to_upper(), 3.0)
 
 	if is_crit and combat_audio:
 		combat_audio.play_2d("headshot_crunch", 0.08, -1.5)
 
 	if hp <= 0.0:
+		if is_crit and combat_manager:
+			# Headshot skull-pop bone splinter burst!
+			combat_manager.spawn_spark_burst(_get_head_world_pos(), Vector3.UP, Color(0.92, 0.86, 0.74), 18, 0.36)
+		_death_vel = knockback * (0.25 if is_boss else 0.95) + Vector3(0.0, 1.8 if not is_boss else 0.0, 0.0)
+		_death_floor_y = dungeon.get_floor_height_at(global_position) if dungeon else global_position.y
+		_death_tumble = 0.0
 		_die(force_death_style)
 		return true
 
 	if combat_audio:
 		combat_audio.play_3d("enemy_hit", hit_pos if hit_pos != Vector3.ZERO else global_position, 0.14, -2.0)
 
-	if not is_boss and state != State.STAGGER and amount >= 28.0:
+	if not is_boss and state != State.STAGGER and hit_zone != "glance" and amount >= 34.0:
 		state = State.STAGGER
 		_state_timer = 0.24
 		_tele_light.light_energy = 0.0
@@ -1437,11 +1588,30 @@ func _die_arcane_shatter(floor_pos: Vector3, h: float) -> void:
 
 func _physics_process(delta: float) -> void:
 	if state == State.DEAD:
+		# Momentum-driven physics death collapse (flies back along blast/shot & tumbles while death shader plays!)
+		if not is_boss and _model_root and is_instance_valid(_model_root) and _model_root.visible:
+			_death_vel.y -= 16.0 * delta
+			var next_p := global_position + _death_vel * delta
+			if dungeon == null or dungeon.is_walkable_world(Vector3(next_p.x, global_position.y, next_p.z), true):
+				global_position.x = next_p.x
+				global_position.z = next_p.z
+				_death_floor_y = dungeon.get_floor_height_at(global_position) if dungeon else _death_floor_y
+			else:
+				_death_vel.x *= -0.25
+				_death_vel.z *= -0.25
+			global_position.y = maxf(_death_floor_y, next_p.y)
+			if global_position.y <= _death_floor_y + 0.02:
+				_death_vel.x = lerpf(_death_vel.x, 0.0, clampf(delta * 8.0, 0.0, 1.0))
+				_death_vel.z = lerpf(_death_vel.z, 0.0, clampf(delta * 8.0, 0.0, 1.0))
+				_death_vel.y = 0.0
+			_death_tumble = minf(1.0, _death_tumble + delta * 3.2)
+			_model_root.rotation.x = lerpf(_model_root.rotation.x, -1.32, clampf(delta * 6.5, 0.0, 1.0))
 		return
 
 	_anim_t += delta
 	_attack_cd = maxf(0.0, _attack_cd - delta)
 	_hit_flash = maxf(0.0, _hit_flash - delta)
+	_cripple_timer = maxf(0.0, _cripple_timer - delta)
 	_buff_timer = maxf(0.0, _buff_timer - delta)
 	if _guard_timer > 0.0:
 		_guard_timer -= delta
@@ -1458,6 +1628,22 @@ func _physics_process(delta: float) -> void:
 			if state == State.DEAD:
 				return
 	var flash_v := clampf(_hit_flash / 0.14, 0.0, 1.0)
+	if _freeze_timer > 0.0:
+		_freeze_timer = maxf(0.0, _freeze_timer - delta)
+		if _freeze_timer <= 0.0:
+			_tele_light.light_color = Color(_cfg.get("proj_col", Color(1.0, 0.38, 0.10)))
+			_tele_light.light_energy = 0.0
+		else:
+			velocity.x = lerpf(velocity.x, 0.0, delta * 12.0)
+			velocity.z = lerpf(velocity.z, 0.0, delta * 12.0)
+			for sm in _pbr_mats:
+				sm.set_shader_parameter("hit_flash", 0.38)
+				sm.set_shader_parameter("telegraph_glow", 0.55)
+			if not is_on_floor() and not bool(_cfg.flying):
+				velocity.y -= 18.0 * delta
+			move_and_slide()
+			return
+
 	var tele_v := (0.65 + 0.35 * sin(_anim_t * 24.0)) if (state == State.TELEGRAPH or guard_active) else (0.28 if _buff_timer > 0.0 else 0.0)
 	for sm in _pbr_mats:
 		sm.set_shader_parameter("hit_flash", flash_v)
@@ -1487,6 +1673,8 @@ func _physics_process(delta: float) -> void:
 
 	var is_flying: bool = bool(_cfg.flying)
 	var speed: float = float(_cfg.speed) * MenuUI.get_speed_scale()
+	if _cripple_timer > 0.0:
+		speed *= 0.52 # Hamstring leg-shot cripple!
 	if _buff_timer > 0.0:
 		speed *= 1.22
 	if is_boss and hp < max_hp * 0.5:
@@ -1504,6 +1692,7 @@ func _physics_process(delta: float) -> void:
 
 	match state:
 		State.STAGGER:
+			_brute_charging = false
 			_state_timer -= delta
 			velocity.x = lerpf(velocity.x, 0.0, delta * 8.0)
 			velocity.z = lerpf(velocity.z, 0.0, delta * 8.0)
@@ -1511,6 +1700,68 @@ func _physics_process(delta: float) -> void:
 				state = State.CHASE
 
 		State.CHASE:
+			# Staggered room-breach alert beat: turns toward player briefly before mobilizing
+			if _wake_hesitate > 0.0:
+				_wake_hesitate = maxf(0.0, _wake_hesitate - delta)
+				velocity.x = lerpf(velocity.x, 0.0, delta * 10.0)
+				velocity.z = lerpf(velocity.z, 0.0, delta * 10.0)
+				if not is_flying and not is_on_floor():
+					velocity.y -= 18.0 * delta
+				move_and_slide()
+				_animate_limbs(delta, 0.0, wrapf(player_yaw - rotation.y, -PI, PI))
+				return
+
+			# Stone Brute pillar-stunnable bull charge!
+			if archetype == Archetype.STONE_BRUTE and not is_boss:
+				_charge_cd = maxf(0.0, _charge_cd - delta)
+				if _brute_charging:
+					_brute_charge_t -= delta
+					velocity.x = _brute_charge_dir.x * (speed * 2.45)
+					velocity.z = _brute_charge_dir.z * (speed * 2.45)
+					if dist <= 1.85 and player and _has_line_of_sight():
+						_brute_charging = false
+						_charge_cd = 6.0
+						if not _try_player_melee_parry(_brute_charge_dir):
+							player.take_damage(float(_cfg.damage) * 1.15 * MenuUI.get_damage_scale(), _brute_charge_dir * 1.4)
+						state = State.ATTACK
+						_state_timer = 0.35
+					elif _brute_charge_t <= 0.0:
+						_brute_charging = false
+						_charge_cd = 5.5
+					else:
+						# Check if the charging Brute slammed into a solid wall or stone pillar
+						var hit_wall := false
+						for ci in get_slide_collision_count():
+							var c_n := get_slide_collision(ci).get_normal()
+							if absf(c_n.y) < 0.35 and c_n.dot(_brute_charge_dir) < -0.45:
+								hit_wall = true
+								break
+						if hit_wall:
+							_brute_charging = false
+							_charge_cd = 7.0
+							state = State.STAGGER
+							_state_timer = 2.2
+							velocity = Vector3.ZERO
+							if player:
+								player.add_screen_shake(0.28)
+							if combat_manager:
+								combat_manager.spawn_spark_burst(global_position + Vector3(0, 1.2, 0), -_brute_charge_dir, Color(0.85, 0.78, 0.65), 24, 0.45)
+							if combat_audio:
+								combat_audio.play_3d("mortar_explode", global_position, 0.14, -2.5)
+					if _brute_charging:
+						if not is_on_floor():
+							velocity.y -= 18.0 * delta
+						move_and_slide()
+						_animate_limbs(delta, speed * 2.4, 1.0)
+						return
+				elif _charge_cd <= 0.0 and dist >= 5.2 and dist <= 13.5 and _has_line_of_sight():
+					_brute_charging = true
+					_brute_charge_t = 1.15
+					_brute_charge_dir = dir
+					if combat_audio:
+						combat_audio.play_3d("brute_roar", global_position, 0.10, 0.5)
+					_tele_light.light_energy = 4.0
+
 			var move_dir := Vector3.ZERO
 			var pref: float = float(_cfg.preferred)
 			var atk_range: float = float(_cfg.range)
@@ -1518,10 +1769,25 @@ func _physics_process(delta: float) -> void:
 
 			if dist > pref or not has_los:
 				move_dir = dir
+				# Use real NavigationServer3D pathfinding around walls, pillars, and corners
+				if _nav_agent != null and not is_flying and (not has_los or dist > 3.2):
+					_nav_refresh_t -= delta
+					if _nav_refresh_t <= 0.0:
+						_nav_refresh_t = 0.24
+						_nav_agent.target_position = player.global_position
+					if not _nav_agent.is_navigation_finished():
+						var wp := _nav_agent.get_next_path_position()
+						var to_wp := Vector3(wp.x - global_position.x, 0.0, wp.z - global_position.z)
+						if to_wp.length_squared() > 0.04:
+							move_dir = to_wp.normalized()
 			elif bool(_cfg.ranged) and dist < pref * 0.65:
 				move_dir = -dir * 0.65 + dir.cross(Vector3.UP) * _strafe_sign * 0.55
 			elif bool(_cfg.ranged):
 				move_dir = dir.cross(Vector3.UP) * _strafe_sign * 0.6
+
+			# Crypt Hounds arc around pillars to flank from wider angles
+			if archetype == Archetype.CRYPT_HOUND and has_los and dist > 3.5 and dist < 11.0:
+				move_dir = (move_dir + dir.cross(Vector3.UP) * _strafe_sign * 0.42).normalized()
 
 			move_dir = _apply_separation(move_dir)
 			if move_dir.length_squared() > 0.001:
@@ -1563,7 +1829,8 @@ func _physics_process(delta: float) -> void:
 				can_attack = true
 			if can_attack:
 				state = State.TELEGRAPH
-				_state_timer = float(_cfg.telegraph) * (0.78 if (is_boss and hp < max_hp * 0.5) else 1.0)
+				_archer_glint_done = false
+				_state_timer = float(_cfg.telegraph) * clampf(MenuUI.get_aggression_scale(), 0.78, 1.15) * (0.78 if (is_boss and hp < max_hp * 0.5) else 1.0)
 				_telegraph_total = maxf(0.05, _state_timer)
 				_tele_light.light_energy = 4.2
 				if combat_audio:
@@ -1574,6 +1841,11 @@ func _physics_process(delta: float) -> void:
 			velocity.x = lerpf(velocity.x, 0.0, delta * 9.0)
 			velocity.z = lerpf(velocity.z, 0.0, delta * 9.0)
 			_tele_light.light_energy = 3.5 + sin(_anim_t * 28.0) * 1.5
+			# Bone Archer necrotic laser-glint telegraph right before release
+			if archetype == Archetype.BONE_ARCHER and not _archer_glint_done and _state_timer < _telegraph_total * 0.45 and combat_manager and player:
+				_archer_glint_done = true
+				var g_org := global_position + Vector3(0, float(_cfg.height) * 0.72, 0) + dir * 0.45
+				combat_manager._spawn_tracer(g_org, g_org + ((player.global_position + Vector3(0, 1.1, 0)) - g_org).normalized() * minf(dist, 16.0), Color(0.45, 1.0, 0.35))
 			if _state_timer <= 0.0:
 				_execute_attack(dist, dir)
 				state = State.ATTACK
@@ -1624,8 +1896,39 @@ func _archon_blink() -> void:
 			return
 
 
+func _try_player_melee_parry(attack_dir: Vector3) -> bool:
+	if player == null or not player.is_parrying():
+		return false
+	var p_fwd := -player.camera.global_transform.basis.z
+	p_fwd.y = 0.0
+	if p_fwd.length_squared() < 0.001:
+		return false
+	if p_fwd.normalized().dot(-attack_dir) < 0.18:
+		return false
+	player.notify_parry_success()
+	guard_active = false
+	state = State.STAGGER
+	_state_timer = 1.15 if not is_boss else 0.85
+	_tele_light.light_energy = 0.0
+	velocity -= attack_dir * (3.0 if is_boss else 7.5)
+	if combat_manager:
+		combat_manager._trigger_hitstop(0.055)
+		combat_manager.spawn_spark_burst(global_position + Vector3(0, float(_cfg.height) * 0.55, 0), -attack_dir, Color(1.0, 0.88, 0.30), 28, 0.38)
+	return true
+
+
+func _aim_at_player(origin: Vector3, proj_speed: float, y_off: float = 1.15) -> Vector3:
+	var tgt := player.global_position + Vector3(0, y_off, 0)
+	var lead := MenuUI.get_lead_factor()
+	if lead > 0.01 and proj_speed > 1.0:
+		var t_flight := clampf(origin.distance_to(tgt) / proj_speed, 0.0, 0.75)
+		var p_hvel := Vector3(player.velocity.x, 0.0, player.velocity.z)
+		tgt += p_hvel * (t_flight * lead)
+	return (tgt - origin).normalized()
+
+
 func _execute_attack(dist: float, dir: Vector3) -> void:
-	var dmg: float = float(_cfg.damage)
+	var dmg: float = float(_cfg.damage) * MenuUI.get_damage_scale()
 	var proj_scale: float = MenuUI.get_proj_speed_scale()
 	if is_boss:
 		_boss_attack_idx = (_boss_attack_idx + 1) % 3
@@ -1640,8 +1943,9 @@ func _execute_attack(dist: float, dir: Vector3) -> void:
 					if combat_audio:
 						combat_audio.play_3d("brute_roar", global_position, 0.10, 0.5)
 					return
-				if dist <= 4.2 and player:
-					player.take_damage(dmg, dir)
+				if dist <= 4.2 and player and absf(player.global_position.y - global_position.y) < 2.6 and _has_line_of_sight():
+					if not _try_player_melee_parry(dir):
+						player.take_damage(dmg, dir)
 				if combat_manager:
 					combat_manager.spawn_shockwave_ring(global_position, 14.0, 11.5 * proj_scale, dmg * 0.80, Color(0.95, 0.65, 0.22))
 					combat_manager.spawn_spark_burst(global_position + dir * 1.4 + Vector3(0, 0.3, 0), Vector3.UP, Color(1.0, 0.68, 0.20), 22, 0.45)
@@ -1665,6 +1969,7 @@ func _execute_attack(dist: float, dir: Vector3) -> void:
 						if combat_manager:
 							var pr := combat_manager.spawn_projectile(origin, v, dmg * 0.65, false, Color(1.0, 0.34, 0.04), 0.72, 2.0, false, 0.22)
 							pr.leave_magma_pool = true
+							pr.source_node = self
 					if hp < max_hp * 0.5 and combat_manager and player:
 						combat_manager.spawn_magma_pool(Vector3(player.global_position.x, player.global_position.y + 0.04, player.global_position.z), 2.5, 5.2, 16.0)
 					if combat_audio:
@@ -1695,6 +2000,7 @@ func _execute_attack(dist: float, dir: Vector3) -> void:
 						var pr := combat_manager.spawn_projectile(origin, v, dmg * 0.70, false, Color(0.52, 1.0, 0.38), 0.0, 0.0, false, 0.20)
 						pr.homing_target = player
 						pr.homing_turn = 2.4
+						pr.source_node = self
 						pr.make_destructible(18.0)
 				if combat_audio:
 					combat_audio.play_3d("astral_cast", origin, 0.10, 0.2)
@@ -1704,8 +2010,9 @@ func _execute_attack(dist: float, dir: Vector3) -> void:
 				# Level 1 Pit Fiend & Level 5 Malakor, the Ashen Overlord
 				var is_final := (boss_role == "malakor" or archetype == Archetype.ASHEN_OVERLORD)
 				if dist <= (5.0 if is_final else 4.3):
-					if player:
-						player.take_damage(dmg, dir)
+					if player and absf(player.global_position.y - global_position.y) < 2.8 and _has_line_of_sight():
+						if not _try_player_melee_parry(dir):
+							player.take_damage(dmg, dir)
 					if combat_manager:
 						combat_manager.spawn_spark_burst(global_position + dir * 1.8 + Vector3(0, 0.4, 0), Vector3.UP, Color(1.0, 0.28, 0.05), 32 if is_final else 24, 0.5)
 						if is_final:
@@ -1714,7 +2021,8 @@ func _execute_attack(dist: float, dir: Vector3) -> void:
 						combat_audio.play_3d("mortar_explode", global_position, 0.12, 0.5)
 				else:
 					var origin := global_position + Vector3(0, 2.3 if is_final else 1.9, 0) + dir * 0.9
-					var aim := ((player.global_position + Vector3(0, 1.1, 0)) - origin).normalized()
+					var p_spd: float = float(_cfg.get("proj_spd", 18.0)) * proj_scale
+					var aim := _aim_at_player(origin, p_spd, 1.1)
 					var spread_angles := [-0.16, 0.0, 0.16]
 					if is_final and hp < max_hp * 0.35:
 						spread_angles = [-0.36, -0.24, -0.12, 0.0, 0.12, 0.24, 0.36]
@@ -1723,11 +2031,11 @@ func _execute_attack(dist: float, dir: Vector3) -> void:
 					elif hp < max_hp * (0.65 if is_final else 0.50):
 						spread_angles = [-0.24, -0.12, 0.0, 0.12, 0.24]
 					var p_col: Color = Color(_cfg.get("proj_col", Color(1.0, 0.32, 0.06)))
-					var p_spd: float = float(_cfg.get("proj_spd", 18.0)) * proj_scale
 					for ang in spread_angles:
 						var v := aim.rotated(Vector3.UP, ang) * p_spd
 						if combat_manager:
-							combat_manager.spawn_projectile(origin, v, dmg * 0.65, false, p_col, 0.0, 2.4, false, 0.22)
+							var pr := combat_manager.spawn_projectile(origin, v, dmg * 0.65, false, p_col, 0.0, 2.4, false, 0.22)
+							pr.source_node = self
 					if combat_audio:
 						combat_audio.play_3d("mortar_launch", origin, 0.10, 0.5)
 				return
@@ -1754,19 +2062,23 @@ func _execute_attack(dist: float, dir: Vector3) -> void:
 
 	if bool(_cfg.ranged):
 		var origin := global_position + Vector3(0, float(_cfg.height) * 0.70, 0) + dir * 0.6
-		var aim := ((player.global_position + Vector3(0, 1.15, 0)) - origin).normalized()
+		var p_spd := float(_cfg.proj_spd) * proj_scale
+		var aim := _aim_at_player(origin, p_spd, 1.15)
 		if combat_manager:
-			combat_manager.spawn_projectile(
-				origin, aim * float(_cfg.proj_spd) * proj_scale, dmg, false,
+			var pr := combat_manager.spawn_projectile(
+				origin, aim * p_spd, dmg, false,
 				Color(_cfg.proj_col), 0.0, 0.0, bool(_cfg.proj_bolt), 0.14
 			)
+			pr.source_node = self
 		if combat_audio:
 			combat_audio.play_3d("crossbow_twang" if bool(_cfg.proj_bolt) else "mortar_launch", origin, 0.12, -2.0)
 	else:
-		# Melee strike / lunge
+		# Melee strike / lunge (requires clear LOS, vertical reach & front facing; parryable!)
 		velocity += dir * (8.5 if archetype == Archetype.CRYPT_HOUND else 4.5)
-		if dist <= float(_cfg.range) + 0.85 and player:
-			player.take_damage(dmg, dir)
+		var facing_ok := (-global_transform.basis.z).dot(dir) > 0.20
+		if dist <= float(_cfg.range) + 0.85 and player and facing_ok and absf(player.global_position.y - global_position.y) < 2.2 and _has_line_of_sight():
+			if not _try_player_melee_parry(dir):
+				player.take_damage(dmg, dir)
 		if archetype == Archetype.STONE_BRUTE and combat_manager:
 			combat_manager.spawn_spark_burst(global_position + dir * 1.2 + Vector3(0, 0.2, 0), Vector3.UP, Color(1.0, 0.45, 0.10), 16, 0.35)
 

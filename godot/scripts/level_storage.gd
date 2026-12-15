@@ -1,11 +1,12 @@
 class_name LevelStorage
 extends RefCounted
 
-const LEVELS_DIR := "res://levels"
+const USER_LEVELS_DIR := "user://levels"
+const BUNDLED_LEVELS_DIR := "res://levels"
 
 
-static func _ensure_dir() -> void:
-	var abs_dir := ProjectSettings.globalize_path(LEVELS_DIR)
+static func _ensure_user_dir() -> void:
+	var abs_dir := ProjectSettings.globalize_path(USER_LEVELS_DIR)
 	if not DirAccess.dir_exists_absolute(abs_dir):
 		DirAccess.make_dir_recursive_absolute(abs_dir)
 
@@ -27,27 +28,31 @@ static func sanitize_filename(raw: String) -> String:
 
 
 static func list_levels() -> PackedStringArray:
-	_ensure_dir()
+	_ensure_user_dir()
+	var seen: Dictionary = {}
+	for dir_path in [USER_LEVELS_DIR, BUNDLED_LEVELS_DIR]:
+		var abs_dir := ProjectSettings.globalize_path(dir_path)
+		var da := DirAccess.open(abs_dir)
+		if da == null:
+			continue
+		da.list_dir_begin()
+		var fname := da.get_next()
+		while not fname.is_empty():
+			if not da.current_is_dir() and fname.ends_with(".json"):
+				seen[fname] = true
+			fname = da.get_next()
+		da.list_dir_end()
 	var result := PackedStringArray()
-	var abs_dir := ProjectSettings.globalize_path(LEVELS_DIR)
-	var da := DirAccess.open(abs_dir)
-	if da == null:
-		return result
-	da.list_dir_begin()
-	var fname := da.get_next()
-	while not fname.is_empty():
-		if not da.current_is_dir() and fname.ends_with(".json"):
-			result.append(fname)
-		fname = da.get_next()
-	da.list_dir_end()
+	for k in seen.keys():
+		result.append(String(k))
 	result.sort()
 	return result
 
 
 static func save_level(filename: String, data: Dictionary) -> bool:
-	_ensure_dir()
+	_ensure_user_dir()
 	var clean := sanitize_filename(filename)
-	var abs_path := ProjectSettings.globalize_path(LEVELS_DIR).path_join(clean)
+	var abs_path := ProjectSettings.globalize_path(USER_LEVELS_DIR).path_join(clean)
 	var f := FileAccess.open(abs_path, FileAccess.WRITE)
 	if f == null:
 		return false
@@ -58,25 +63,26 @@ static func save_level(filename: String, data: Dictionary) -> bool:
 
 static func load_level(filename: String) -> Dictionary:
 	var clean := filename if filename.ends_with(".json") else (filename + ".json")
-	var abs_path := ProjectSettings.globalize_path(LEVELS_DIR).path_join(clean)
-	if not FileAccess.file_exists(abs_path):
-		return {}
-	var f := FileAccess.open(abs_path, FileAccess.READ)
-	if f == null:
-		return {}
-	var txt := f.get_as_text()
-	f.close()
-	var parsed: Variant = JSON.parse_string(txt)
-	if parsed is Dictionary:
-		return parsed
+	for dir_path in [USER_LEVELS_DIR, BUNDLED_LEVELS_DIR]:
+		var abs_path := ProjectSettings.globalize_path(dir_path).path_join(clean)
+		if not FileAccess.file_exists(abs_path):
+			continue
+		var f := FileAccess.open(abs_path, FileAccess.READ)
+		if f == null:
+			continue
+		var txt := f.get_as_text()
+		f.close()
+		var parsed: Variant = JSON.parse_string(txt)
+		if parsed is Dictionary:
+			return parsed
 	return {}
 
 
 static func delete_level(filename: String) -> bool:
 	var clean := filename if filename.ends_with(".json") else (filename + ".json")
-	var abs_path := ProjectSettings.globalize_path(LEVELS_DIR).path_join(clean)
-	if FileAccess.file_exists(abs_path):
-		return DirAccess.remove_absolute(abs_path) == OK
+	var user_path := ProjectSettings.globalize_path(USER_LEVELS_DIR).path_join(clean)
+	if FileAccess.file_exists(user_path):
+		return DirAccess.remove_absolute(user_path) == OK
 	return false
 
 

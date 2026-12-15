@@ -1,0 +1,3 @@
+Liberation Fonts (LiberationSerif-Bold, LiberationSansNarrow-Bold, LiberationMono-Bold)
+Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+Redistributable in commercial and non-commercial software.

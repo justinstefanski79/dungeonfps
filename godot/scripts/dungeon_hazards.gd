@@ -8,6 +8,7 @@ var combat_audio: CombatAudio
 var encounter_manager: EncounterManager
 
 var urns: Array[Node3D] = []
+var cryo_pods: Array[Node3D] = []
 var total_urns: int = 0
 var urns_broken: int = 0
 var spike_traps: Array[Dictionary] = []
@@ -19,23 +20,34 @@ class BreakableUrn extends StaticBody3D:
 	var hazards: DungeonHazards
 	var broken: bool = false
 	var loot_kind: int = PickupItem.Kind.AMMO
+	var is_facility_crate: bool = false
 
-	func setup(p_hazards: DungeonHazards, pos: Vector3, p_loot: int) -> void:
+	func setup(p_hazards: DungeonHazards, pos: Vector3, p_loot: int, p_facility: bool = false) -> void:
 		hazards = p_hazards
-		loot_kind = p_loot
+		loot_kind = p_loot if p_loot != PickupItem.Kind.IRON_KEY else PickupItem.Kind.AMMO
+		is_facility_crate = p_facility
 		collision_layer = 4
 		collision_mask = 0
 		var col := CollisionShape3D.new()
-		var cyl := CylinderShape3D.new()
-		cyl.radius = 0.34
-		cyl.height = 0.82
-		col.shape = cyl
-		col.position = Vector3(0, 0.41, 0)
+		if is_facility_crate:
+			var bx := BoxShape3D.new()
+			bx.size = Vector3(0.76, 0.62, 0.58)
+			col.shape = bx
+			col.position = Vector3(0, 0.31, 0)
+		else:
+			var cyl := CylinderShape3D.new()
+			cyl.radius = 0.34
+			cyl.height = 0.82
+			col.shape = cyl
+			col.position = Vector3(0, 0.41, 0)
 		add_child(col)
 
-		var ps := load("res://assets/models/pickups/pickup_crypt_urn.glb") as PackedScene
+		var model_path := "res://assets/models/supply_crate.glb" if is_facility_crate else "res://assets/models/pickups/pickup_crypt_urn.glb"
+		var ps := load(model_path) as PackedScene
 		if ps:
 			var vis := ps.instantiate() as Node3D
+			if is_facility_crate:
+				vis.scale = Vector3(0.66, 0.76, 0.66)
 			add_child(vis)
 		global_position = pos
 
@@ -49,15 +61,85 @@ class BreakableUrn extends StaticBody3D:
 		return true
 
 
+class BreakableCryoPod extends StaticBody3D:
+	var hazards: DungeonHazards
+	var shattered: bool = false
+
+	func setup(p_hazards: DungeonHazards, pos: Vector3) -> void:
+		hazards = p_hazards
+		collision_layer = 4
+		collision_mask = 0
+		var col := CollisionShape3D.new()
+		var cyl := CylinderShape3D.new()
+		cyl.radius = 0.42
+		cyl.height = 1.65
+		col.shape = cyl
+		col.position = Vector3(0, 0.825, 0)
+		add_child(col)
+
+		# Heavy metallic base & top cap
+		var cap_mat := StandardMaterial3D.new()
+		cap_mat.albedo_color = Color(0.22, 0.25, 0.30)
+		cap_mat.metallic = 0.85
+		cap_mat.roughness = 0.36
+		var cap_m := CylinderMesh.new()
+		cap_m.top_radius = 0.44
+		cap_m.bottom_radius = 0.44
+		cap_m.height = 0.20
+		for cy in [0.10, 1.55]:
+			var cap := MeshInstance3D.new()
+			cap.mesh = cap_m
+			cap.material_override = cap_mat
+			cap.position.y = cy
+			add_child(cap)
+
+		# Pressurized glowing cyan cryo glass chamber
+		var tube := MeshInstance3D.new()
+		var tm := CylinderMesh.new()
+		tm.top_radius = 0.36
+		tm.bottom_radius = 0.36
+		tm.height = 1.26
+		tube.mesh = tm
+		var tmat := StandardMaterial3D.new()
+		tmat.albedo_color = Color(0.45, 0.90, 1.0, 0.62)
+		tmat.emission_enabled = true
+		tmat.emission = Color(0.28, 0.86, 1.0)
+		tmat.emission_energy_multiplier = 2.6
+		tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		tmat.roughness = 0.08
+		tube.material_override = tmat
+		tube.position.y = 0.825
+		add_child(tube)
+
+		var cl := OmniLight3D.new()
+		cl.light_color = Color(0.35, 0.90, 1.0)
+		cl.light_energy = 1.35
+		cl.omni_range = 4.8
+		cl.shadow_enabled = false
+		cl.position.y = 0.95
+		add_child(cl)
+		global_position = pos
+
+	func take_damage(_amount: float, _knock: Vector3 = Vector3.ZERO, _hit_pos: Vector3 = Vector3.ZERO, _force_death: int = -1) -> bool:
+		if shattered:
+			return false
+		shattered = true
+		if hazards and hazards.combat_manager:
+			hazards.combat_manager.trigger_cryo_burst(global_position, 5.8)
+		queue_free()
+		return true
+
+
 func populate() -> void:
 	if dungeon == null:
 		return
 
-	# Place breakable crypt urns from active level blueprint
+	# Place breakable crypt urns (or industrial supply crates on facility levels)
+	var is_fac := dungeon.is_facility_theme()
 	for sp in dungeon.urn_spawns:
 		var u := BreakableUrn.new()
 		add_child(u)
-		u.setup(self, sp[0], int(sp[1]))
+		u.setup(self, sp[0], int(sp[1]), is_fac)
 		urns.append(u)
 	total_urns = urns.size()
 
@@ -73,6 +155,49 @@ func populate() -> void:
 	# Place arcane jump pads (Level 4 & 5)
 	for jp in dungeon.jump_pads:
 		_spawn_jump_pad(jp[0], float(jp[1]))
+
+	# Place ignitable oil slicks in combat arenas (synergy with Crossbow fire, Mortar, Overclock MG)
+	if combat_manager and dungeon.enemy_spawns.size() >= 3:
+		var placed_oil: Array[Vector3] = []
+		for sp_e in dungeon.enemy_spawns:
+			if placed_oil.size() >= 4:
+				break
+			var ep: Vector3 = sp_e[1] if sp_e.size() >= 2 and sp_e[1] is Vector3 else (sp_e[0] if sp_e[0] is Vector3 else Vector3.ZERO)
+			if ep == Vector3.ZERO or ep.distance_to(dungeon.player_start) < 8.0 or dungeon.is_water_at(ep) or dungeon.is_lava_at(ep):
+				continue
+			var too_close := false
+			for po in placed_oil:
+				if po.distance_to(ep) < 10.0:
+					too_close = true
+					break
+			if too_close:
+				continue
+			var fy := dungeon.get_floor_height_at(ep)
+			combat_manager.spawn_oil_slick(Vector3(ep.x, fy, ep.z), 2.55)
+			placed_oil.append(ep)
+
+	# Place shootable Cryo Containment Pods on Surface Facility levels S1–S4 (freeze-shatter elemental combo #3!)
+	if is_fac and dungeon.current_level >= -3 and dungeon.current_level <= 0 and dungeon.enemy_spawns.size() >= 3:
+		var placed_cryo: Array[Vector3] = []
+		for sp_e in dungeon.enemy_spawns:
+			if placed_cryo.size() >= 3:
+				break
+			var ep: Vector3 = sp_e[1] if sp_e.size() >= 2 and sp_e[1] is Vector3 else Vector3.ZERO
+			if ep == Vector3.ZERO or ep.distance_to(dungeon.player_start) < 7.0:
+				continue
+			var too_close := false
+			for pc in placed_cryo:
+				if pc.distance_to(ep) < 11.0:
+					too_close = true
+					break
+			if too_close:
+				continue
+			var fy := dungeon.get_floor_height_at(ep)
+			var pod := BreakableCryoPod.new()
+			add_child(pod)
+			pod.setup(self, Vector3(ep.x + 1.15, fy, ep.z + 0.85))
+			cryo_pods.append(pod)
+			placed_cryo.append(ep)
 
 
 func _spawn_spike_trap(pos: Vector3, phase_offset: float) -> void:
@@ -219,13 +344,15 @@ func _spawn_jump_pad(pos: Vector3, vel_y: float) -> void:
 	})
 
 
-func _on_urn_broken(_urn: BreakableUrn, pos: Vector3, loot_kind: int) -> void:
+func _on_urn_broken(urn: BreakableUrn, pos: Vector3, loot_kind: int) -> void:
 	urns_broken += 1
+	var is_crate := urn != null and urn.is_facility_crate
 	if combat_audio:
-		combat_audio.play_3d("urn_shatter", pos, 0.14, -1.0)
+		combat_audio.play_3d("mace_hit" if is_crate else "urn_shatter", pos, 0.14, -1.5 if is_crate else -1.0)
 	if combat_manager:
-		combat_manager.spawn_gibs(pos + Vector3(0, 0.45, 0), Color(0.42, 0.28, 0.20), 6)
-	# Deterministic sustain loop: 90% drop chance on urns
+		var deb_col := Color(0.32, 0.35, 0.38) if is_crate else Color(0.42, 0.28, 0.20)
+		combat_manager.spawn_gibs(pos + Vector3(0, 0.45, 0), deb_col, 6)
+	# Deterministic sustain loop: 90% drop chance on urns/crates
 	if randf() < 0.90 and encounter_manager:
 		encounter_manager._spawn_pickup(loot_kind, pos)
 

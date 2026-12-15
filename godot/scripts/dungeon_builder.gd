@@ -176,6 +176,8 @@ var custom_lights: Array = []
 var custom_props: Array = []
 var custom_doors: Array = []
 var _open_door_cells: Dictionary = {}
+var _reach_cache_key: String = ""
+var _reach_cache_cells: Dictionary = {}
 
 var gate_open: bool = false
 var secret_open: bool = false
@@ -183,6 +185,11 @@ var _gate_node: Node3D
 var _gate_col: StaticBody3D
 var _secret_node: Node3D
 var _secret_col: StaticBody3D
+var _secret_rune_mats: Array[StandardMaterial3D] = []
+var _secret_rune_light: OmniLight3D = null
+var _secret_reveal_val: float = 0.0
+var lore_terminals: Array[Dictionary] = []
+var _flicker_lights: Array[Dictionary] = []
 
 var _materials: Dictionary = {}
 var _models: Dictionary = {}
@@ -277,6 +284,40 @@ func is_walkable_world(pos: Vector3, allow_lava: bool = false) -> bool:
 	return is_walkable_cell(gx, gz, allow_lava)
 
 
+func is_pos_reachable_open(from_pos: Vector3, to_pos: Vector3, max_steps: int = 24) -> bool:
+	# Bounded grid BFS over currently open cells: guarantees enemies behind closed doors/gates/secrets never wake prematurely
+	var sx := clampi(int(floor(from_pos.x / CELL_SIZE)), 0, GRID_W - 1)
+	var sz := clampi(int(floor(from_pos.z / CELL_SIZE)), 0, GRID_H - 1)
+	var tx := clampi(int(floor(to_pos.x / CELL_SIZE)), 0, GRID_W - 1)
+	var tz := clampi(int(floor(to_pos.z / CELL_SIZE)), 0, GRID_H - 1)
+	var key := "%d:%d:%d:%s:%s:%d" % [sx, sz, _open_door_cells.size(), str(gate_open), str(secret_open), max_steps]
+	if key != _reach_cache_key:
+		_reach_cache_key = key
+		_reach_cache_cells.clear()
+		var start_idx := _idx(sx, sz)
+		_reach_cache_cells[start_idx] = 0
+		var queue: Array[Vector3i] = [Vector3i(sx, sz, 0)]
+		var head := 0
+		while head < queue.size():
+			var cur := queue[head]
+			head += 1
+			if cur.z >= max_steps:
+				continue
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var dv: Vector2i = d
+				var nx: int = cur.x + dv.x
+				var nz: int = cur.y + dv.y
+				if not _in_bounds(nx, nz):
+					continue
+				var nidx := _idx(nx, nz)
+				if _reach_cache_cells.has(nidx):
+					continue
+				if is_walkable_cell(nx, nz, true):
+					_reach_cache_cells[nidx] = cur.z + 1
+					queue.append(Vector3i(nx, nz, cur.z + 1))
+	return _reach_cache_cells.has(_idx(tx, tz))
+
+
 func is_lava_at(pos: Vector3) -> bool:
 	var gx := int(floor(pos.x / CELL_SIZE))
 	var gz := int(floor(pos.z / CELL_SIZE))
@@ -298,12 +339,141 @@ func is_water_at(pos: Vector3) -> bool:
 	return false
 
 
+func get_water_zone_at(pos: Vector3) -> Array:
+	var gx := int(floor(pos.x / CELL_SIZE))
+	var gz := int(floor(pos.z / CELL_SIZE))
+	for wz in water_zones:
+		if gx >= int(wz[0]) and gx <= int(wz[2]) and gz >= int(wz[1]) and gz <= int(wz[3]) and pos.y <= float(wz[4]) + 1.2:
+			return wz
+	return []
+
+
+func get_surface_type_at(pos: Vector3) -> String:
+	if is_water_at(pos):
+		return "water"
+	if is_facility_theme():
+		var fh := get_floor_height_at(pos)
+		if fh >= 0.4 or not is_open_sky_at(pos):
+			var gx := int(floor(pos.x / CELL_SIZE))
+			var gz := int(floor(pos.z / CELL_SIZE))
+			if fh >= 0.65 or ((gx + gz) % 3 == 0 and not is_open_sky_at(pos)):
+				return "steel"
+		return "concrete"
+	return "stone"
+
+
 func get_floor_height_at(pos: Vector3) -> float:
 	var gx := int(floor(pos.x / CELL_SIZE))
 	var gz := int(floor(pos.z / CELL_SIZE))
 	if not _in_bounds(gx, gz):
 		return 0.0
 	return float(cells[_idx(gx, gz)].floor_h)
+
+
+func is_open_sky_at(pos: Vector3) -> bool:
+	var gx := int(floor(pos.x / CELL_SIZE))
+	var gz := int(floor(pos.z / CELL_SIZE))
+	if not _in_bounds(gx, gz):
+		return false
+	return bool(cells[_idx(gx, gz)].get("open_sky", false))
+
+
+func _attach_veil_runes(sec_mesh: MeshInstance3D) -> void:
+	# Diegetic Occult Veil Lantern runes: invisible until the player shines their [F] Lantern nearby!
+	_secret_rune_mats.clear()
+	_secret_reveal_val = 0.0
+	var sigil_set := DecalLibrary.get_set(DecalLibrary.Kind.SECRET_HINT)
+	var half := CELL_SIZE * 0.5 + 0.025
+	var faces := [
+		[Vector3(0, 0, half), Vector3(0, 0, 0)],
+		[Vector3(0, 0, -half), Vector3(0, PI, 0)],
+		[Vector3(half, 0, 0), Vector3(0, PI * 0.5, 0)],
+		[Vector3(-half, 0, 0), Vector3(0, -PI * 0.5, 0)],
+	]
+	var quad := QuadMesh.new()
+	quad.size = Vector2(2.15, 2.15)
+	for f in faces:
+		var rm := MeshInstance3D.new()
+		rm.mesh = quad
+		var mat := StandardMaterial3D.new()
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		if sigil_set.albedo:
+			mat.albedo_texture = sigil_set.albedo
+		mat.albedo_color = Color(0.68, 0.52, 1.0, 0.0)
+		mat.emission_enabled = true
+		mat.emission = Color(0.62, 0.42, 1.0)
+		mat.emission_energy_multiplier = 0.0
+		rm.material_override = mat
+		rm.position = f[0]
+		rm.rotation = f[1]
+		rm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		sec_mesh.add_child(rm)
+		_secret_rune_mats.append(mat)
+	var rl := OmniLight3D.new()
+	rl.light_color = Color(0.68, 0.45, 1.0)
+	rl.light_energy = 0.0
+	rl.omni_range = 6.5
+	rl.shadow_enabled = false
+	sec_mesh.add_child(rl)
+	_secret_rune_light = rl
+
+
+func update_veil_lantern(player_pos: Vector3, lantern_on: bool, delta: float) -> float:
+	if secret_open or secret_pos == Vector3.ZERO or _secret_rune_mats.is_empty():
+		return 0.0
+	var dist := player_pos.distance_to(secret_pos)
+	var target := 0.0
+	if lantern_on and dist < 14.0:
+		target = clampf(1.0 - (dist - 3.5) / 10.5, 0.15, 1.0)
+	_secret_reveal_val = lerpf(_secret_reveal_val, target, clampf(delta * 4.5, 0.0, 1.0))
+	var pulse := 0.85 + 0.15 * sin(float(Time.get_ticks_msec()) * 0.006)
+	for mat in _secret_rune_mats:
+		mat.albedo_color.a = _secret_reveal_val * 0.92
+		mat.emission_energy_multiplier = _secret_reveal_val * 3.8 * pulse
+	if _secret_rune_light and is_instance_valid(_secret_rune_light):
+		_secret_rune_light.light_energy = _secret_reveal_val * 2.4 * pulse
+	return _secret_reveal_val
+
+
+func get_interact_prompt(pos: Vector3, forward: Vector3, has_key: bool = false) -> String:
+	# Contextual HUD prompt when the player is within interact range & roughly facing an interactable
+	var f2 := Vector2(forward.x, forward.z).normalized() if Vector2(forward.x, forward.z).length_squared() > 0.001 else Vector2(0.0, -1.0)
+	var is_facing := func(target: Vector3, max_d: float) -> bool:
+		var d := pos.distance_to(target)
+		if d > max_d:
+			return false
+		if d < 1.35:
+			return true
+		var to_t := Vector2(target.x - pos.x, target.z - pos.z).normalized()
+		return f2.dot(to_t) > 0.25
+
+	if not power_restored and power_switch_pos != Vector3.ZERO and is_facing.call(power_switch_pos, 4.0):
+		return "[E] RESTORE AUXILIARY POWER"
+	for d in custom_doors:
+		if not bool(d.is_open) and is_facing.call(d.pos, 3.6):
+			if bool(d.get("requires_power", false)) and not power_restored:
+				return "[UNPOWERED] RESTORE GENERATOR BREAKER IN WEST YARD"
+			return "[E] OPEN BLAST DOOR" if is_facility_theme() else "[E] OPEN IRON DOOR"
+	if is_exit_switch_level() and not exit_activated and exit_pos != Vector3.ZERO and is_facing.call(exit_pos, 4.2):
+		if current_level == -4:
+			return "[E] ENTER OUTPOST BLACKSPIRE"
+		return "[E] ACTIVATE DESCENT LIFT" if is_facility_theme() else "[E] ACTIVATE EXIT SWITCH"
+	if not gate_open and gate_pos != Vector3.ZERO and is_facing.call(gate_pos, 4.5):
+		if not power_restored:
+			return "[UNPOWERED] RESTORE GENERATOR BREAKER FIRST"
+		if not has_key:
+			if current_level == -4:
+				return "[LOCKED] REQUIRES PERIMETER KEYCARD"
+			return "[LOCKED] REQUIRES SECURITY KEYCARD" if is_facility_theme() else "[LOCKED] REQUIRES IRON KEY"
+		return "[E] OPEN EXCAVATION AIRLOCK" if is_facility_theme() else "[E] RAISE IRON PORTCULLIS"
+	if not secret_open and secret_pos != Vector3.ZERO and is_facing.call(secret_pos, 3.6):
+		return "[E] INSPECT MAINTENANCE PANEL" if is_facility_theme() else "[E] PRESS HIDDEN STONE"
+	for term in lore_terminals:
+		if is_facing.call(term.pos, 3.6):
+			return "[E] READ %s" % String(term.label)
+	return ""
 
 
 func _carve_rect(x0: int, z0: int, x1: int, z1: int, floor_h: float, ceil_h: float,
@@ -339,6 +509,8 @@ func _make_triplanar_mat(folder: String, uv_scale: float, tint: Color = Color.WH
 	mat.set_shader_parameter("normal_tex", _load_tex(base + "normal.png"))
 	mat.set_shader_parameter("roughness_tex", _load_tex(base + "roughness.png"))
 	mat.set_shader_parameter("ao_tex", _load_tex(base + "ao.png"))
+	mat.set_shader_parameter("macro_noise_tex", FacilityMaterials.get_macro_noise_tex())
+	mat.set_shader_parameter("pom_depth", 0.028 if folder in ["stone_brick", "flagstone", "moss_stone"] else 0.018)
 	mat.set_shader_parameter("uv_scale", uv_scale)
 	mat.set_shader_parameter("albedo_tint", tint)
 	mat.set_shader_parameter("normal_strength", normal_str)
@@ -401,6 +573,7 @@ func _init_materials_and_models() -> void:
 	lava_mat.set_shader_parameter("albedo_tex", _load_tex("res://assets/textures/magma_lava/albedo.png"))
 	lava_mat.set_shader_parameter("normal_tex", _load_tex("res://assets/textures/magma_lava/normal.png"))
 	lava_mat.set_shader_parameter("emissive_tex", _load_tex("res://assets/textures/magma_lava/emissive.png"))
+	lava_mat.set_shader_parameter("lava_noise_tex", FacilityMaterials.get_lava_noise_tex())
 	lava_mat.set_shader_parameter("emissive_energy", 4.2 if current_level == 5 else 3.6)
 	_materials[MatId.LAVA] = lava_mat
 	_materials[MatId.CONCRETE_WALL]  = FacilityMaterials.get_material("concrete_wall")
@@ -426,6 +599,13 @@ func _apply_mat_recursive(node: Node, mat: Material, skip_name_substr: String = 
 		_apply_mat_recursive(c, mat, skip_name_substr)
 
 
+func _set_gi_static_recursive(node: Node) -> void:
+	if node is GeometryInstance3D:
+		node.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+	for c in node.get_children():
+		_set_gi_static_recursive(c)
+
+
 func _spawn_model(mname: String, pos: Vector3, rot_y: float = 0.0, scl: Vector3 = Vector3.ONE,
 		override_mat: Material = null, skip_substr: String = "") -> Node3D:
 	var scene: PackedScene = _models.get(mname, null)
@@ -437,9 +617,69 @@ func _spawn_model(mname: String, pos: Vector3, rot_y: float = 0.0, scl: Vector3 
 	inst.scale = scl
 	if override_mat != null:
 		_apply_mat_recursive(inst, override_mat, skip_substr)
+	_set_gi_static_recursive(inst)
 	add_child(inst)
 	_prop_count += 1
 	return inst
+
+
+func build_crucible_arena() -> void:
+	# Symmetrical vaulted Obsidian Colosseum for Crucible Endless Arena Mode!
+	var cs_list: Array = []
+	var pillars := {"19,19": true, "27,19": true, "19,27": true, "27,27": true}
+	for gz in range(16, 31):
+		for gx in range(16, 31):
+			var key := "%d,%d" % [gx, gz]
+			var is_balcony := (gx <= 17 or gx >= 29) and (gz <= 17 or gz >= 29)
+			var is_lava := (gx >= 22 and gx <= 24 and gz >= 22 and gz <= 24)
+			var ct: int = CellType.PILLAR if pillars.has(key) else (CellType.LAVA if is_lava else CellType.FLOOR)
+			var fh := 1.4 if is_balcony else (-0.55 if is_lava else 0.0)
+			var wm: int = MatId.OBSIDIAN_RUNE if (is_balcony or is_lava) else MatId.STONE_BRICK
+			var fm: int = MatId.LAVA if is_lava else MatId.FLAGSTONE
+			cs_list.append({
+				"x": gx, "z": gz, "t": ct,
+				"fh": fh, "ch": 8.2, "sid": 0,
+				"wm": wm, "fm": fm, "cm": MatId.DARK_SLATE,
+			})
+	var to_p := func(gx: int, gz: int, y: float = 0.0) -> Array:
+		return [(gx + 0.5) * CELL_SIZE, y, (gz + 0.5) * CELL_SIZE]
+	var jps: Array = []
+	for jp in [[18, 18], [28, 18], [18, 28], [28, 28]]:
+		jps.append({"pos": to_p.call(int(jp[0]), int(jp[1]), 0.0), "vel_y": 11.8})
+	var trps: Array = []
+	for tp in [[23, 19], [23, 27], [19, 23], [27, 23]]:
+		trps.append(to_p.call(int(tp[0]), int(tp[1]), 0.0))
+	var urns_arr: Array = []
+	for ui in [[17, 23], [29, 23], [23, 17], [21, 17], [25, 17], [21, 29]]:
+		urns_arr.append({"pos": to_p.call(int(ui[0]), int(ui[1]), 0.0), "loot": PickupItem.Kind.HEALTH if int(ui[0]) % 2 == 0 else PickupItem.Kind.AMMO})
+	var lts: Array = []
+	for br in [[17, 20], [17, 26], [29, 20], [29, 26], [20, 17], [26, 17], [20, 29], [26, 29]]:
+		lts.append({"kind": "torch", "pos": to_p.call(int(br[0]), int(br[1]), 0.6)})
+
+	var data := {
+		"version": 1,
+		"title": "The Crucible Arena",
+		"theme": "dungeon",
+		"exit_mode": "boss",
+		"player_start": to_p.call(23, 28, 0.0),
+		"key_pos": [0.0, 0.0, 0.0],
+		"exit_pos": [0.0, 0.0, 0.0],
+		"gate_pos": [0.0, 0.0, 0.0],
+		"secret_pos": [0.0, 0.0, 0.0],
+		"boss_info": {},
+		"cells": cs_list,
+		"enemy_spawns": [],
+		"pickup_spawns": [],
+		"weapon_spawns": [],
+		"urn_spawns": urns_arr,
+		"trap_spawns": trps,
+		"jump_pads": jps,
+		"lights": lts,
+		"props": [],
+	}
+	build_from_dict(data, false)
+	current_level = 5
+	gate_open = true
 
 
 func build_dungeon(level_num: int = 1) -> void:
@@ -539,16 +779,36 @@ func build_dungeon(level_num: int = 1) -> void:
 	_build_water_zones()
 	_dress_architecture_and_lighting()
 	_dress_hellscape_and_signposting()
+	_spawn_sector_reflection_probes()
+
+
+class BreakableWindowPane extends StaticBody3D:
+	var pane_mesh: MeshInstance3D
+	var broken: bool = false
+
+	func take_damage(_amount: float, _knock: Vector3 = Vector3.ZERO, _hit_pos: Vector3 = Vector3.ZERO, _force_death: int = -1) -> bool:
+		if broken:
+			return false
+		broken = true
+		var main_node := get_tree().current_scene
+		if main_node != null:
+			if main_node.get("combat_audio") != null:
+				main_node.combat_audio.play_3d("urn_shatter", global_position, 0.14, 0.0)
+			if main_node.get("combat") != null:
+				main_node.combat.spawn_gibs(global_position, Color(0.64, 0.86, 0.96), 10, 1.15, 0.3, Color(0.75, 0.95, 1.0))
+				main_node.combat.spawn_spark_burst(global_position, Vector3.UP, Color(0.72, 0.92, 1.0), 16, 0.32)
+		if pane_mesh != null and is_instance_valid(pane_mesh):
+			pane_mesh.queue_free()
+		queue_free()
+		return true
 
 
 func _build_water_zones() -> void:
 	if water_zones.is_empty():
 		return
-	var wmat := StandardMaterial3D.new()
-	wmat.albedo_color = Color(0.06, 0.24, 0.22, 0.56)
-	wmat.roughness = 0.14
-	wmat.metallic = 0.15
-	wmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var wmat := ShaderMaterial.new()
+	wmat.shader = load("res://assets/shaders/water_surface.gdshader") as Shader
+	wmat.set_shader_parameter("ripple_tex", FacilityMaterials.get_macro_noise_tex())
 	for wz in water_zones:
 		var x0: float = float(wz[0]) * CELL_SIZE
 		var z0: float = float(wz[1]) * CELL_SIZE
@@ -558,6 +818,8 @@ func _build_water_zones() -> void:
 		var mi := MeshInstance3D.new()
 		var pm := PlaneMesh.new()
 		pm.size = Vector2(x1 - x0, z1 - z0)
+		pm.subdivide_width = maxi(4, int((x1 - x0) / 1.3))
+		pm.subdivide_depth = maxi(4, int((z1 - z0) / 1.3))
 		mi.mesh = pm
 		mi.material_override = wmat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -1257,11 +1519,15 @@ func _extrude_world_geometry() -> void:
 
 	# Smooth collision ramp builder for stairs so CharacterBody3D glides effortlessly
 	var col_faces := PackedVector3Array()
+	var nav_faces := PackedVector3Array()
 	var add_col_quad := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
 		col_faces.append(a); col_faces.append(b); col_faces.append(c)
 		col_faces.append(a); col_faces.append(c); col_faces.append(d)
 	var add_col_tri := func(a: Vector3, b: Vector3, c: Vector3) -> void:
 		col_faces.append(a); col_faces.append(b); col_faces.append(c)
+	var add_nav_quad := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
+		nav_faces.append(a); nav_faces.append(b); nav_faces.append(c)
+		nav_faces.append(a); nav_faces.append(c); nav_faces.append(d)
 
 	for gz in GRID_H:
 		for gx in GRID_W:
@@ -1320,18 +1586,22 @@ func _extrude_world_geometry() -> void:
 				var side_st: SurfaceTool = builders[c.wall_mat]
 				if c.type == CellType.STAIRS_E:
 					add_col_quad.call(Vector3(x0, fy, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy + stair_rise, z1), Vector3(x0, fy, z1))
+					add_nav_quad.call(Vector3(x0, fy, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy + stair_rise, z1), Vector3(x0, fy, z1))
 					_add_tri_cw(side_st, Vector3(x1, fy, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x0, fy, z0), Vector3(0, 0, -1))
 					_add_tri_cw(side_st, Vector3(x0, fy, z1), Vector3(x1, fy + stair_rise, z1), Vector3(x1, fy, z1), Vector3(0, 0, 1))
 				elif c.type == CellType.STAIRS_W:
 					add_col_quad.call(Vector3(x0, fy + stair_rise, z0), Vector3(x1, fy, z0), Vector3(x1, fy, z1), Vector3(x0, fy + stair_rise, z1))
+					add_nav_quad.call(Vector3(x0, fy + stair_rise, z0), Vector3(x1, fy, z0), Vector3(x1, fy, z1), Vector3(x0, fy + stair_rise, z1))
 					_add_tri_cw(side_st, Vector3(x1, fy, z0), Vector3(x0, fy + stair_rise, z0), Vector3(x0, fy, z0), Vector3(0, 0, -1))
 					_add_tri_cw(side_st, Vector3(x0, fy, z1), Vector3(x0, fy + stair_rise, z1), Vector3(x1, fy, z1), Vector3(0, 0, 1))
 				elif c.type == CellType.STAIRS_S:
 					add_col_quad.call(Vector3(x0, fy, z0), Vector3(x1, fy, z0), Vector3(x1, fy + stair_rise, z1), Vector3(x0, fy + stair_rise, z1))
+					add_nav_quad.call(Vector3(x0, fy, z0), Vector3(x1, fy, z0), Vector3(x1, fy + stair_rise, z1), Vector3(x0, fy + stair_rise, z1))
 					_add_tri_cw(side_st, Vector3(x0, fy, z0), Vector3(x0, fy + stair_rise, z1), Vector3(x0, fy, z1), Vector3(-1, 0, 0))
 					_add_tri_cw(side_st, Vector3(x1, fy, z1), Vector3(x1, fy + stair_rise, z1), Vector3(x1, fy, z0), Vector3(1, 0, 0))
 				elif c.type == CellType.STAIRS_N:
 					add_col_quad.call(Vector3(x0, fy + stair_rise, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy, z1), Vector3(x0, fy, z1))
+					add_nav_quad.call(Vector3(x0, fy + stair_rise, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy, z1), Vector3(x0, fy, z1))
 					_add_tri_cw(side_st, Vector3(x0, fy, z0), Vector3(x0, fy + stair_rise, z0), Vector3(x0, fy, z1), Vector3(-1, 0, 0))
 					_add_tri_cw(side_st, Vector3(x1, fy, z1), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy, z0), Vector3(1, 0, 0))
 			elif c.type == CellType.LAVA and lava_ramps.has(cidx):
@@ -1399,6 +1669,8 @@ func _extrude_world_geometry() -> void:
 				var fc := Vector3(x1, fy, z1); var fd := Vector3(x0, fy, z1)
 				_add_quad_cw(floor_st, fa, fb, fc, fd, Vector3.UP)
 				add_col_quad.call(fa, fb, fc, fd)
+				if c.type != CellType.PILLAR and c.type != CellType.WINDOW:
+					add_nav_quad.call(fa, fb, fc, fd)
 
 			# Ceiling (skipped on open_sky exterior courtyard cells)
 			if not bool(c.get("open_sky", false)):
@@ -1406,8 +1678,11 @@ func _extrude_world_geometry() -> void:
 				_add_quad_cw(ceil_st, Vector3(x0, cy, z1), Vector3(x1, cy, z1), Vector3(x1, cy, z0), Vector3(x0, cy, z0), Vector3.DOWN)
 				add_col_quad.call(Vector3(x0, cy, z1), Vector3(x1, cy, z1), Vector3(x1, cy, z0), Vector3(x0, cy, z0))
 
-			# Adjacent walls (N, S, W, E)
+			# Adjacent walls (N, S, W, E) + Theme-Aware Baseboards, Ceiling Cornices & 45° Corner Buttresses
 			var wall_st: SurfaceTool = builders[c.wall_mat]
+			var trim_mid: int = MatId.STEEL_PANEL if is_facility_theme() else MatId.OBSIDIAN_RUNE
+			var trim_st: SurfaceTool = builders[trim_mid]
+			var is_open := bool(c.get("open_sky", false))
 			var check_wall := func(nx: int, nz: int, p0: Vector3, p1: Vector3, n: Vector3) -> void:
 				var solid_n: bool = (not _in_bounds(nx, nz)) or cells[_idx(nx, nz)].type == CellType.SOLID
 				if solid_n:
@@ -1415,6 +1690,28 @@ func _extrude_world_geometry() -> void:
 					var wc := Vector3(p1.x, cy, p1.z); var wd := Vector3(p1.x, fy, p1.z)
 					_add_quad_cw(wall_st, wa, wb, wc, wd, n)
 					add_col_quad.call(wa, wb, wc, wd)
+					# Architectural Wall Baseboard Plinth (0.28m tall, 0.09m inset along n)
+					if c.type != CellType.LAVA and (cy - fy) > 1.8:
+						var bh := 0.28
+						var bd := 0.09
+						var off := n * bd
+						var b0 := Vector3(p0.x, fy, p0.z) + off
+						var b1 := Vector3(p0.x, fy + bh, p0.z) + off
+						var b2 := Vector3(p1.x, fy + bh, p1.z) + off
+						var b3 := Vector3(p1.x, fy, p1.z) + off
+						_add_quad_cw(trim_st, b0, b1, b2, b3, n)
+						_add_quad_cw(trim_st, Vector3(p0.x, fy + bh, p0.z), b1, b2, Vector3(p1.x, fy + bh, p1.z), Vector3.UP)
+						# Upper Ceiling Cornice Molding on enclosed rooms
+						if not is_open and (cy - fy) >= 2.8:
+							var ch_t := 0.24
+							var cd_t := 0.11
+							var coff := n * cd_t
+							var c0 := Vector3(p0.x, cy - ch_t, p0.z) + coff
+							var c1 := Vector3(p0.x, cy, p0.z) + coff
+							var c2 := Vector3(p1.x, cy, p1.z) + coff
+							var c3 := Vector3(p1.x, cy - ch_t, p1.z) + coff
+							_add_quad_cw(trim_st, c0, c1, c2, c3, n)
+							_add_quad_cw(trim_st, c0, Vector3(p0.x, cy - ch_t, p0.z), Vector3(p1.x, cy - ch_t, p1.z), c3, Vector3.DOWN)
 				else:
 					var nc: Dictionary = cells[_idx(nx, nz)]
 					var skip_step := false
@@ -1440,6 +1737,26 @@ func _extrude_world_geometry() -> void:
 			check_wall.call(gx - 1, gz, Vector3(x0, 0, z1), Vector3(x0, 0, z0), Vector3(1, 0, 0))
 			check_wall.call(gx + 1, gz, Vector3(x1, 0, z0), Vector3(x1, 0, z1), Vector3(-1, 0, 0))
 
+			# 45-degree Chamfered Corner Buttresses on interior concave 90-degree wall corners
+			if c.type != CellType.LAVA and (cy - fy) > 1.8:
+				var s_n: bool = (not _in_bounds(gx, gz - 1)) or cells[_idx(gx, gz - 1)].type == CellType.SOLID
+				var s_s: bool = (not _in_bounds(gx, gz + 1)) or cells[_idx(gx, gz + 1)].type == CellType.SOLID
+				var s_w: bool = (not _in_bounds(gx - 1, gz)) or cells[_idx(gx - 1, gz)].type == CellType.SOLID
+				var s_e: bool = (not _in_bounds(gx + 1, gz)) or cells[_idx(gx + 1, gz)].type == CellType.SOLID
+				var ch_w := 0.28
+				if s_n and s_w:
+					var cn := Vector3(1, 0, 1).normalized()
+					_add_quad_cw(trim_st, Vector3(x0, fy, z0 + ch_w), Vector3(x0, cy, z0 + ch_w), Vector3(x0 + ch_w, cy, z0), Vector3(x0 + ch_w, fy, z0), cn)
+				if s_n and s_e:
+					var cn := Vector3(-1, 0, 1).normalized()
+					_add_quad_cw(trim_st, Vector3(x1 - ch_w, fy, z0), Vector3(x1 - ch_w, cy, z0), Vector3(x1, cy, z0 + ch_w), Vector3(x1, fy, z0 + ch_w), cn)
+				if s_s and s_w:
+					var cn := Vector3(1, 0, -1).normalized()
+					_add_quad_cw(trim_st, Vector3(x0 + ch_w, fy, z1), Vector3(x0 + ch_w, cy, z1), Vector3(x0, cy, z1 - ch_w), Vector3(x0, fy, z1 - ch_w), cn)
+				if s_s and s_e:
+					var cn := Vector3(-1, 0, -1).normalized()
+					_add_quad_cw(trim_st, Vector3(x1, fy, z1 - ch_w), Vector3(x1, cy, z1 - ch_w), Vector3(x1 - ch_w, cy, z1), Vector3(x1 - ch_w, fy, z1), cn)
+
 	# Commit each material mesh
 	var world_root := Node3D.new()
 	world_root.name = "WorldGeometry"
@@ -1452,6 +1769,7 @@ func _extrude_world_geometry() -> void:
 			mi.mesh = mesh
 			mi.material_override = _materials[mid]
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			mi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 			world_root.add_child(mi)
 
 	# Commit world static collision
@@ -1463,7 +1781,230 @@ func _extrude_world_geometry() -> void:
 	col.shape = shape
 	sb.add_child(col)
 	add_child(sb)
+	_build_navigation_mesh(nav_faces)
 	_build_custom_doors_and_windows()
+	_build_architectural_dressing()
+
+
+func _build_navigation_mesh(nav_faces: PackedVector3Array) -> void:
+	if nav_faces.is_empty():
+		return
+	var nav_reg := NavigationRegion3D.new()
+	nav_reg.name = "DungeonNavRegion"
+	var nav_mesh := NavigationMesh.new()
+	nav_mesh.agent_radius = 0.50
+	nav_mesh.agent_height = 2.0
+	nav_mesh.agent_max_climb = 0.40
+	nav_mesh.agent_max_slope = 50.0
+	nav_mesh.cell_size = 0.25
+	nav_mesh.cell_height = 0.20
+	var src_geo := NavigationMeshSourceGeometryData3D.new()
+	src_geo.add_faces(nav_faces, Transform3D.IDENTITY)
+	NavigationServer3D.bake_from_source_geometry_data(nav_mesh, src_geo)
+	nav_reg.navigation_mesh = nav_mesh
+	add_child(nav_reg)
+
+
+func _build_architectural_dressing() -> void:
+	lore_terminals.clear()
+	_flicker_lights.clear()
+	var is_fac := is_facility_theme()
+
+	# 1. Crypt Lava Heat-Shimmer rising planes over magma pits (capped for 144+ FPS)
+	if not is_fac:
+		var shimmer_shader := load("res://assets/shaders/heat_shimmer.gdshader") as Shader
+		if shimmer_shader:
+			var smat := ShaderMaterial.new()
+			smat.shader = shimmer_shader
+			var quad := QuadMesh.new()
+			quad.size = Vector2(CELL_SIZE * 1.15, 2.6)
+			var placed_shimmer := 0
+			for gz in range(1, GRID_H - 1, 2):
+				for gx in range(1, GRID_W - 1, 2):
+					if placed_shimmer >= 14:
+						break
+					var c: Dictionary = cells[_idx(gx, gz)]
+					if c.type == CellType.LAVA and not lava_ramps.has(_idx(gx, gz)):
+						var mi := MeshInstance3D.new()
+						mi.mesh = quad
+						mi.material_override = smat
+						mi.position = Vector3((gx + 0.5) * CELL_SIZE, float(c.floor_h) + 1.25, (gz + 0.5) * CELL_SIZE)
+						mi.rotation.y = float((gx * 37 + gz * 17) % 180) * PI / 180.0
+						mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+						add_child(mi)
+						placed_shimmer += 1
+				if placed_shimmer >= 14:
+					break
+		return
+
+	# 2. Facility Blackspire Security Terminals (diegetic Excavation Breach lore logs)
+	var log_by_level := {
+		-4: ["PERIMETER TERMINAL 01", "BLACKSPIRE LOG 01: SUB-LEVEL -400M EXCAVATION SEAL FAILED AT 02:14. LOCKDOWN ACTIVE — RESTORE WEST GENERATOR."],
+		-3: ["SECURITY TERMINAL 02", "BLACKSPIRE LOG 02: ANCIENT ENTITIES BREACHED LIFT SHAFT. SECURITY ARMS INEFFECTIVE — ISSUE HEAVY ORDNANCE."],
+		-2: ["RELAY TERMINAL 03", "BLACKSPIRE LOG 03: SURFACE COMMS SEVERED BY THERMAL SURGE FROM THE DIG. CRYO WING STILL HOLDING SPECIMENS."],
+		-1: ["CRYO LAB TERMINAL 04", "BLACKSPIRE LOG 04: WARNING — PRESSURIZED CRYO PODS RUPTURE UNDER BALLISTIC IMPACT. USE FLASH-FREEZE ON HOSTILES."],
+		0: ["EXCAVATION CORE LOG 05", "BLACKSPIRE LOG 05: BEDROCK FRACTURING BELOW POWER CORE. DESCENT LIFT LOCKED TO -400M ASHEN CRYPTS."],
+	}
+	var log_entry: Array = log_by_level.get(current_level, ["BLACKSPIRE TERMINAL", "BLACKSPIRE LOG: CONTAINMENT BREACH ACTIVE — PROCEED TO DESCENT LIFT."])
+	var term_placed := false
+	for gz in range(2, GRID_H - 2):
+		if term_placed:
+			break
+		for gx in range(2, GRID_W - 2):
+			var c: Dictionary = cells[_idx(gx, gz)]
+			if c.type != CellType.FLOOR:
+				continue
+			var cc := Vector3((gx + 0.5) * CELL_SIZE, float(c.floor_h), (gz + 0.5) * CELL_SIZE)
+			var d_start := cc.distance_to(player_start)
+			if d_start < 4.5 or d_start > 15.0:
+				continue
+			# Find an adjacent solid wall to mount the terminal cleanly against
+			var dirs := [[0, -1, 0.0], [0, 1, PI], [-1, 0, PI * 0.5], [1, 0, -PI * 0.5]]
+			for dir in dirs:
+				var nx := gx + int(dir[0])
+				var nz := gz + int(dir[1])
+				if _in_bounds(nx, nz) and cells[_idx(nx, nz)].type == CellType.SOLID:
+					var wall_pt := cc + Vector3(float(dir[0]) * (CELL_SIZE * 0.46), 1.38, float(dir[1]) * (CELL_SIZE * 0.46))
+					_spawn_lore_terminal(wall_pt, float(dir[2]), String(log_entry[0]), String(log_entry[1]))
+					term_placed = true
+					break
+			if term_placed:
+				break
+
+	# 3. Flickering Damaged Fluorescent Ceiling Strips (S1–S4 indoor hallways)
+	if current_level > -4:
+		var fl_count := 0
+		for gz in range(3, GRID_H - 3, 4):
+			for gx in range(3, GRID_W - 3, 4):
+				if fl_count >= 3:
+					break
+				var c: Dictionary = cells[_idx(gx, gz)]
+				if c.type == CellType.FLOOR and not bool(c.get("open_sky", false)) and (float(c.ceil_h) - float(c.floor_h)) >= 3.0:
+					var fp := Vector3((gx + 0.5) * CELL_SIZE, float(c.ceil_h) - 0.14, (gz + 0.5) * CELL_SIZE)
+					var strip := MeshInstance3D.new()
+					var bm := BoxMesh.new()
+					bm.size = Vector3(1.65, 0.08, 0.24)
+					strip.mesh = bm
+					var smat := StandardMaterial3D.new()
+					smat.albedo_color = Color(0.86, 0.94, 1.0)
+					smat.emission_enabled = true
+					smat.emission = Color(0.75, 0.90, 1.0)
+					smat.emission_energy_multiplier = 3.2
+					strip.material_override = smat
+					strip.position = fp
+					add_child(strip)
+					var fl := OmniLight3D.new()
+					fl.light_color = Color(0.78, 0.90, 1.0)
+					fl.light_energy = 1.65
+					fl.omni_range = 7.5
+					fl.shadow_enabled = false
+					fl.position = fp + Vector3(0, -0.35, 0)
+					add_child(fl)
+					_flicker_lights.append({"light": fl, "mat": smat, "phase": float(fl_count) * 2.3})
+					fl_count += 1
+			if fl_count >= 3:
+				break
+
+	# 4. Excavation Breach Volcanic Fissures breaking up through S3 & S4 concrete floors!
+	if current_level == -1 or current_level == 0:
+		var fis_count := 0
+		var fis_mat := StandardMaterial3D.new()
+		fis_mat.albedo_color = Color(0.08, 0.05, 0.05)
+		fis_mat.emission_enabled = true
+		fis_mat.emission = Color(1.0, 0.34, 0.06)
+		fis_mat.emission_energy_multiplier = 3.6
+		fis_mat.roughness = 0.45
+		var fis_mesh := BoxMesh.new()
+		fis_mesh.size = Vector3(1.85, 0.035, 0.22)
+		for gz in range(4, GRID_H - 4, 5):
+			for gx in range(4, GRID_W - 4, 5):
+				if fis_count >= 6:
+					break
+				var c: Dictionary = cells[_idx(gx, gz)]
+				if c.type == CellType.FLOOR and not bool(c.get("open_sky", false)):
+					var fp := Vector3((gx + 0.5) * CELL_SIZE, float(c.floor_h) + 0.018, (gz + 0.5) * CELL_SIZE)
+					if fp.distance_to(player_start) < 6.0:
+						continue
+					var root_f := Node3D.new()
+					root_f.position = fp
+					root_f.rotation.y = float((gx * 29 + gz * 53) % 180) * PI / 180.0
+					add_child(root_f)
+					for k in 2:
+						var fm := MeshInstance3D.new()
+						fm.mesh = fis_mesh
+						fm.material_override = fis_mat
+						fm.rotation.y = 0.0 if k == 0 else 0.72
+						fm.position = Vector3(0.25 * float(k), 0.0, -0.18 * float(k))
+						fm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+						root_f.add_child(fm)
+					if fis_count < 3:
+						var fl := OmniLight3D.new()
+						fl.light_color = Color(1.0, 0.38, 0.10)
+						fl.light_energy = 1.4
+						fl.omni_range = 4.8
+						fl.shadow_enabled = false
+						fl.position = Vector3(0, 0.35, 0)
+						root_f.add_child(fl)
+					fis_count += 1
+			if fis_count >= 6:
+				break
+
+
+func _spawn_lore_terminal(pos: Vector3, yaw: float, label_txt: String, log_txt: String) -> void:
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = yaw
+	add_child(root)
+
+	var frame := MeshInstance3D.new()
+	var fm := BoxMesh.new()
+	fm.size = Vector3(0.92, 0.68, 0.14)
+	frame.mesh = fm
+	var fmat := StandardMaterial3D.new()
+	fmat.albedo_color = Color(0.14, 0.16, 0.20)
+	fmat.metallic = 0.80
+	fmat.roughness = 0.38
+	frame.material_override = fmat
+	root.add_child(frame)
+
+	var scr := MeshInstance3D.new()
+	var sm := BoxMesh.new()
+	sm.size = Vector3(0.76, 0.48, 0.03)
+	scr.mesh = sm
+	var smat := StandardMaterial3D.new()
+	smat.albedo_color = Color(0.18, 0.85, 1.0)
+	smat.emission_enabled = true
+	smat.emission = Color(0.22, 0.88, 1.0)
+	smat.emission_energy_multiplier = 2.8
+	scr.material_override = smat
+	scr.position = Vector3(0, 0.02, 0.075)
+	root.add_child(scr)
+
+	var tl := OmniLight3D.new()
+	tl.light_color = Color(0.25, 0.86, 1.0)
+	tl.light_energy = 1.25
+	tl.omni_range = 4.2
+	tl.shadow_enabled = false
+	tl.position = Vector3(0, 0, 0.35)
+	root.add_child(tl)
+
+	lore_terminals.append({"pos": pos, "label": label_txt, "log_text": log_txt, "read": false})
+
+
+func _process(delta: float) -> void:
+	if _flicker_lights.is_empty():
+		return
+	var t := float(Time.get_ticks_msec()) * 0.001
+	for fl_info in _flicker_lights:
+		var lt: OmniLight3D = fl_info.light
+		var mt: StandardMaterial3D = fl_info.mat
+		if not is_instance_valid(lt):
+			continue
+		var ph: float = float(fl_info.phase)
+		var wave := sin(t * 7.3 + ph) * sin(t * 23.1 + ph * 1.7)
+		var on_v := 0.22 if wave > 0.72 else 1.0
+		lt.light_energy = 1.65 * on_v
+		mt.emission_energy_multiplier = 3.2 * on_v
 
 
 func _cell_axis_ns(gx: int, gz: int, c: Dictionary) -> bool:
@@ -1553,6 +2094,18 @@ func _build_custom_doors_and_windows() -> void:
 					pane.material_override = glass_mat
 					pane.position = Vector3(0.0, sill_h + open_h * 0.5, 0.0)
 					wroot.add_child(pane)
+					# Shatterable glass pane hitbox (layer 4 = shootable; sill still blocks walking!)
+					var gbody := BreakableWindowPane.new()
+					gbody.pane_mesh = pane
+					gbody.collision_layer = 4
+					gbody.collision_mask = 0
+					gbody.position = pane.position
+					var gcs := CollisionShape3D.new()
+					var gbshape := BoxShape3D.new()
+					gbshape.size = Vector3(CELL_SIZE - 0.40, open_h, 0.16)
+					gcs.shape = gbshape
+					gbody.add_child(gcs)
+					wroot.add_child(gbody)
 				else:
 					# Forged iron window bars
 					for bi in range(-3, 4):
@@ -1566,14 +2119,20 @@ func _build_custom_doors_and_windows() -> void:
 						bar.position = Vector3(float(bi) * 0.30, sill_h + open_h * 0.5, 0.0)
 						wroot.add_child(bar)
 
-				# Window solid collider (blocks movement, lets players see through)
+				# Lower sill + upper lintel solid colliders (lets bullets pass through shattered facility glass!)
 				var wsb := StaticBody3D.new()
-				var wcs := CollisionShape3D.new()
-				var wbshape := BoxShape3D.new()
-				wbshape.size = Vector3(CELL_SIZE, maxf(1.0, cy - fy), 0.42)
-				wcs.shape = wbshape
-				wcs.position = Vector3(0.0, (cy - fy) * 0.5, 0.0)
-				wsb.add_child(wcs)
+				var sill_cs := CollisionShape3D.new()
+				var sill_shape := BoxShape3D.new()
+				sill_shape.size = Vector3(CELL_SIZE, sill_h, 0.42)
+				sill_cs.shape = sill_shape
+				sill_cs.position = Vector3(0.0, sill_h * 0.5, 0.0)
+				wsb.add_child(sill_cs)
+				var lint_cs := CollisionShape3D.new()
+				var lint_shape := BoxShape3D.new()
+				lint_shape.size = Vector3(CELL_SIZE, lintel_h, 0.42)
+				lint_cs.shape = lint_shape
+				lint_cs.position = Vector3(0.0, open_top + lintel_h * 0.5, 0.0)
+				wsb.add_child(lint_cs)
 				wroot.add_child(wsb)
 
 			elif c.type == CellType.DOOR:
@@ -1687,12 +2246,15 @@ func _dress_architecture_and_lighting() -> void:
 			var center := cell_center(gx, gz)
 			if c.type == CellType.PILLAR:
 				var h: float = c.ceil_h - c.floor_h
-				var pmat: Material
-				if is_facility_theme():
-					pmat = _materials[MatId.STONE_BRICK if c.sector_id >= 6 else MatId.STEEL_PANEL]
+				if is_facility_theme() and c.sector_id < 6:
+					_spawn_industrial_column(center, h)
 				else:
-					pmat = _materials[MatId.OBSIDIAN_RUNE if c.sector_id == 6 else (MatId.MOSS_STONE if c.sector_id == 2 else MatId.STONE_BRICK)]
-				_spawn_model("gothic_pillar", center, 0.0, Vector3(0.85 if is_facility_theme() else 1.0, h / 4.5, 0.85 if is_facility_theme() else 1.0), pmat)
+					var pmat: Material
+					if is_facility_theme():
+						pmat = _materials[MatId.STONE_BRICK]
+					else:
+						pmat = _materials[MatId.OBSIDIAN_RUNE if c.sector_id == 6 else (MatId.MOSS_STONE if c.sector_id == 2 else MatId.STONE_BRICK)]
+					_spawn_model("gothic_pillar", center, 0.0, Vector3(1.0, h / 4.5, 1.0), pmat)
 				# Pillar collider
 				var psb := StaticBody3D.new()
 				psb.position = center + Vector3(0, h * 0.5, 0)
@@ -1755,6 +2317,7 @@ func _dress_architecture_and_lighting() -> void:
 	sec_mesh.position = secret_pos + Vector3(0, 1.9, 0)
 	add_child(sec_mesh)
 	_secret_node = sec_mesh
+	_attach_veil_runes(sec_mesh)
 
 	_secret_col = StaticBody3D.new()
 	_secret_col.position = secret_pos + Vector3(0, 1.9, 0)
@@ -2003,11 +2566,52 @@ func _spawn_world_label(pos: Vector3, text: String, col: Color, rot_y: float = 0
 	_spawn_mounted_sign(pos, text, col, rot_y, maxf(1.5, pixel_sz * 340.0), maxf(0.56, pixel_sz * 120.0), false)
 
 
+func _spawn_industrial_column(center: Vector3, h: float) -> void:
+	var root := Node3D.new()
+	root.position = center
+	add_child(root)
+	# Hazard-striped concrete plinth base
+	var plinth := MeshInstance3D.new()
+	var pb := BoxMesh.new()
+	pb.size = Vector3(1.26, 0.42, 1.26)
+	plinth.mesh = pb
+	plinth.material_override = _materials[MatId.HAZARD_FLOOR]
+	plinth.position = Vector3(0.0, 0.21, 0.0)
+	plinth.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+	root.add_child(plinth)
+	# Reinforced poured-concrete shaft
+	var shaft_h := maxf(0.6, h - 0.74)
+	var shaft := MeshInstance3D.new()
+	var sb := BoxMesh.new()
+	sb.size = Vector3(1.06, shaft_h, 1.06)
+	shaft.mesh = sb
+	shaft.material_override = _materials[MatId.CONCRETE_WALL]
+	shaft.position = Vector3(0.0, 0.42 + shaft_h * 0.5, 0.0)
+	shaft.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+	root.add_child(shaft)
+	# Steel capital collar at ceiling
+	var cap := MeshInstance3D.new()
+	var cb := BoxMesh.new()
+	cb.size = Vector3(1.24, 0.32, 1.24)
+	cap.mesh = cb
+	cap.material_override = _materials[MatId.STEEL_PANEL]
+	cap.position = Vector3(0.0, h - 0.16, 0.0)
+	cap.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+	root.add_child(cap)
+	_prop_count += 1
+
+
 func _spawn_facility_prop(kind: String, pos: Vector3, rot_y: float = 0.0, add_collision: bool = true) -> Node3D:
-	var inst := _spawn_model(kind, pos, rot_y)
+	var override_m: Material = null
+	if kind == "stone_sarcophagus":
+		override_m = _materials[MatId.STONE_BRICK]
+	elif kind == "hanging_chain":
+		override_m = _materials[MatId.FORGED_IRON]
+	var inst := _spawn_model(kind, pos, rot_y, Vector3.ONE, override_m)
 	if inst == null:
 		return null
-	if add_collision:
+	var needs_col := add_collision and not (kind in ["bone_cluster", "hanging_chain", "fallen_challenger"])
+	if needs_col:
 		var box_sz := Vector3(1.1, 1.2, 0.9)
 		match kind:
 			"facility_console":      box_sz = Vector3(1.52, 1.32, 0.78)
@@ -2019,6 +2623,9 @@ func _spawn_facility_prop(kind: String, pos: Vector3, rot_y: float = 0.0, add_co
 			"lab_workstation":       box_sz = Vector3(1.70, 1.44, 0.82)
 			"power_generator":       box_sz = Vector3(1.62, 1.72, 1.04)
 			"comm_terminal":         box_sz = Vector3(0.72, 1.90, 0.56)
+			"stone_sarcophagus":     box_sz = Vector3(1.15, 0.95, 2.15)
+			"ritual_altar":          box_sz = Vector3(1.45, 1.10, 1.15)
+			"skull_pile_brazier":    box_sz = Vector3(1.05, 1.25, 1.05)
 		var sb := StaticBody3D.new()
 		var cs := CollisionShape3D.new()
 		var bs := BoxShape3D.new()
@@ -2344,6 +2951,11 @@ func try_interact(pos: Vector3, has_key: bool = true) -> String:
 					var tw_p := create_tween()
 					tw_p.tween_property(dnode_p, "position:y", dnode_p.position.y + float(d.door_h) - 0.15, 0.85).set_trans(Tween.TRANS_SINE)
 		return "AUXILIARY POWER RESTORED — FLOODLIGHTS & GUARDHOUSE SHUTTER ONLINE!"
+	# Check interactive Blackspire Security Lore Terminals
+	for term in lore_terminals:
+		if pos.distance_to(term.pos) < 3.8:
+			term.read = true
+			return String(term.log_text)
 	# Check standard interactive doors first
 	for d in custom_doors:
 		if not bool(d.is_open) and pos.distance_to(d.pos) < 3.5:
@@ -2723,6 +3335,11 @@ func build_from_dict(data: Dictionary, editor_mode: bool = false) -> void:
 	_gate_col = null
 	_secret_node = null
 	_secret_col = null
+	_secret_rune_mats.clear()
+	_secret_rune_light = null
+	_secret_reveal_val = 0.0
+	lore_terminals.clear()
+	_flicker_lights.clear()
 	_torch_count = 0
 	_prop_count = 0
 	_env_decal_count = 0
@@ -2764,6 +3381,8 @@ func build_from_dict(data: Dictionary, editor_mode: bool = false) -> void:
 		c.open_sky = bool(entry.get("sky", false))
 		if entry.has("rot"):
 			c["rot"] = int(entry.get("rot", 0))
+		if bool(entry.get("req_power", false)):
+			_powered_door_cells[_idx(gx, gz)] = true
 		if c.type == CellType.LOCKED_GATE and first_gate_pos == Vector3.ZERO:
 			first_gate_pos = Vector3((gx + 0.5) * CELL_SIZE, c.floor_h, (gz + 0.5) * CELL_SIZE)
 		elif c.type == CellType.SECRET_WALL and first_secret_pos == Vector3.ZERO:
@@ -2782,9 +3401,12 @@ func build_from_dict(data: Dictionary, editor_mode: bool = false) -> void:
 		weapon_spawns.append([int(wp.get("wid", 1)), _arr_to_vec3(wp.get("pos", [0, 0, 0]))])
 	for u in data.get("urn_spawns", []):
 		if u is Dictionary:
-			urn_spawns.append([_arr_to_vec3(u.get("pos", [0, 0, 0])), int(u.get("loot", 0))])
+			var uloot: int = int(u.get("loot", PickupItem.Kind.AMMO))
+			if uloot == PickupItem.Kind.IRON_KEY:
+				uloot = PickupItem.Kind.AMMO
+			urn_spawns.append([_arr_to_vec3(u.get("pos", [0, 0, 0])), uloot])
 		else:
-			urn_spawns.append([_arr_to_vec3(u), 0])
+			urn_spawns.append([_arr_to_vec3(u), PickupItem.Kind.AMMO])
 	for tr in data.get("trap_spawns", []):
 		trap_spawns.append(_arr_to_vec3(tr))
 	for jp in data.get("jump_pads", []):
@@ -2823,6 +3445,49 @@ func build_from_dict(data: Dictionary, editor_mode: bool = false) -> void:
 	_extrude_world_geometry()
 	_build_water_zones()
 	_dress_custom_map(editor_mode)
+	if not editor_mode:
+		_spawn_sector_reflection_probes()
+
+
+func _spawn_sector_reflection_probes() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var sec_bounds: Dictionary = {}
+	for gz in GRID_H:
+		for gx in GRID_W:
+			var c: Dictionary = cells[_idx(gx, gz)]
+			if int(c.type) == CellType.SOLID:
+				continue
+			var sid: int = int(c.sector_id)
+			var pmin := Vector3(gx * CELL_SIZE, float(c.floor_h), gz * CELL_SIZE)
+			var pmax := Vector3((gx + 1) * CELL_SIZE, float(c.ceil_h), (gz + 1) * CELL_SIZE)
+			var open_s := bool(c.get("open_sky", false))
+			if not sec_bounds.has(sid):
+				sec_bounds[sid] = {"min": pmin, "max": pmax, "sky": open_s}
+			else:
+				var b: Dictionary = sec_bounds[sid]
+				b.min = (b.min as Vector3).min(pmin)
+				b.max = (b.max as Vector3).max(pmax)
+				b.sky = bool(b.sky) or open_s
+
+	var probes_root := Node3D.new()
+	probes_root.name = "ReflectionProbes"
+	add_child(probes_root)
+	for sid in sec_bounds.keys():
+		var b: Dictionary = sec_bounds[sid]
+		var mn: Vector3 = b.min
+		var mx: Vector3 = b.max
+		var sz: Vector3 = (mx - mn) + Vector3(2.2, 1.8, 2.2)
+		var rp := ReflectionProbe.new()
+		rp.name = "Probe_Sector_%d" % int(sid)
+		rp.position = (mn + mx) * 0.5
+		rp.size = Vector3(clampf(sz.x, 6.0, 56.0), clampf(sz.y, 4.5, 22.0), clampf(sz.z, 6.0, 56.0))
+		rp.box_projection = true
+		rp.interior = not bool(b.sky)
+		rp.intensity = 0.78 if is_facility_theme() else 0.92
+		rp.update_mode = ReflectionProbe.UPDATE_ONCE
+		rp.enable_shadows = false
+		probes_root.add_child(rp)
 
 
 func _dress_custom_map(_editor_mode: bool) -> void:
@@ -2834,15 +3499,10 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 			if c.type == CellType.PILLAR:
 				var h_scale: float = (float(c.ceil_h) - float(c.floor_h)) / 4.2
 				if is_facility_theme():
-					var pmi := MeshInstance3D.new()
-					var pbox := BoxMesh.new()
-					pbox.size = Vector3(1.1, c.ceil_h - c.floor_h, 1.1)
-					pmi.mesh = pbox
-					pmi.material_override = _materials[MatId.CONCRETE_WALL]
-					pmi.position = Vector3(cc.x, cc.y + (c.ceil_h - c.floor_h) * 0.5, cc.z)
-					add_child(pmi)
+					_spawn_industrial_column(cc, float(c.ceil_h) - float(c.floor_h))
 				else:
-					_spawn_model("gothic_pillar", cc, 0.0, Vector3(1.0, h_scale, 1.0), _materials[MatId.STONE_BRICK])
+					var pmat: Material = _materials[MatId.OBSIDIAN_RUNE if c.sector_id == 6 else (MatId.MOSS_STONE if c.sector_id == 2 else MatId.STONE_BRICK)]
+					_spawn_model("gothic_pillar", cc, 0.0, Vector3(1.0, h_scale, 1.0), pmat)
 				var psb := StaticBody3D.new()
 				var pcs := CollisionShape3D.new()
 				var pb := BoxShape3D.new()
@@ -2851,12 +3511,20 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 				pcs.position = Vector3(cc.x, cc.y + (c.ceil_h - c.floor_h) * 0.5, cc.z)
 				psb.add_child(pcs)
 				add_child(psb)
+			elif c.type == CellType.FLOOR and not is_facility_theme():
+				if float(c.ceil_h) - float(c.floor_h) >= 5.2 and ((gx * 7 + gz * 13) % 21 == 0):
+					_spawn_model("hanging_chain", Vector3(cc.x, float(c.ceil_h), cc.z), float((gx + gz) % 6), Vector3.ONE, _materials[MatId.FORGED_IRON])
+			elif c.type == CellType.DOOR and not is_facility_theme():
+				var d_ns := _cell_axis_ns(gx, gz, c)
+				_spawn_model("vault_arch", cc + Vector3(0.0, 2.2, 0.0), PI * 0.5 if d_ns else 0.0, Vector3(1.05, 1.05, 1.05), _materials[int(c.wall_mat)])
 			elif c.type == CellType.LOCKED_GATE and _gate_node == null:
 				gate_pos = cc
 				var axis_ns := _cell_axis_ns(gx, gz, c)
 				var grot := PI * 0.5 if axis_ns else 0.0
 				var gmat: Material = _materials[MatId.STEEL_PANEL if is_facility_theme() else MatId.FORGED_IRON]
 				_gate_node = _spawn_model("iron_portcullis", cc, grot, Vector3(1.0, (float(c.ceil_h) - float(c.floor_h)) / 4.2, 1.0), gmat)
+				if not is_facility_theme():
+					_spawn_model("vault_arch", cc + Vector3(0.0, 2.5, 0.0), grot, Vector3(1.35, 1.12, 1.18), _materials[MatId.OBSIDIAN_RUNE])
 				if _gate_node != null:
 					var lstrip := MeshInstance3D.new()
 					var lsbox := BoxMesh.new()
@@ -2888,6 +3556,7 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 				smi.position = Vector3(cc.x, cc.y + (c.ceil_h - c.floor_h) * 0.5, cc.z)
 				add_child(smi)
 				_secret_node = smi
+				_attach_veil_runes(smi)
 				_secret_col = StaticBody3D.new()
 				var scs := CollisionShape3D.new()
 				var sb := BoxShape3D.new()
@@ -2897,20 +3566,26 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 				_secret_col.add_child(scs)
 				add_child(_secret_col)
 
-	# Placed custom lights (torches / braziers / facility overhead lights)
-	for lt in custom_lights:
+	# Placed custom lights (torches / braziers / facility overhead lights) — enable hero shadows on up to 8 key torches
+	var shadow_budget := 8
+	var shadow_stride := maxi(1, int(ceil(float(maxi(1, custom_lights.size())) / float(shadow_budget))))
+	for li in custom_lights.size():
+		var lt: Dictionary = custom_lights[li]
 		var lpos := _arr_to_vec3(lt.get("pos", [0, 0, 0]))
 		var kind := String(lt.get("kind", "torch"))
+		var use_shadow := (not _editor_mode) and (li % shadow_stride == 0) and shadow_budget > 0
 		if kind == "facility":
 			_spawn_facility_light(Vector3(lpos.x, lpos.y + 3.4, lpos.z), Color(0.88, 0.92, 0.89), 2.7, 16.0)
 		else:
-			_spawn_model("standing_brazier", lpos, 0.0, Vector3.ONE, _materials[MatId.FORGED_IRON], "Ember")
+			_spawn_model("standing_brazier", lpos, float(li) * 0.9, Vector3.ONE, _materials[MatId.FORGED_IRON], "Ember")
 			var fx := TorchFX.new()
 			fx.position = Vector3(lpos.x, lpos.y + 1.15, lpos.z)
 			fx.light_color = Color(1.0, 0.56, 0.16)
-			fx.light_energy = 7.5
-			fx.light_range = 18.0
-			fx.cast_shadows = false
+			fx.light_energy = 7.8
+			fx.light_range = 19.0
+			fx.cast_shadows = use_shadow
+			if use_shadow:
+				shadow_budget -= 1
 			add_child(fx)
 			_torch_count += 1
 
