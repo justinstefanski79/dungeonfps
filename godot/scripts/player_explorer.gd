@@ -108,11 +108,15 @@ var mag_ammo: Dictionary = {
 	WeaponId.ASTRAL_STAFF: 2,
 }
 var unlocked_weapons: Dictionary = {}
+var dual_wield: Dictionary = {}
+var katana_mode: bool = false
 var active_weapon: int = WeaponId.REVOLVER
 var has_iron_key: bool = false
 var god_mode: bool = false
 var is_dead: bool = false
 var victory: bool = false
+var overcharge_timer: float = 0.0
+var haste_timer: float = 0.0
 
 var _pitch: float = 0.0
 var _recoil_pitch: float = 0.0
@@ -130,6 +134,10 @@ var _last_air_vy: float = 0.0
 var _coyote_timer: float = 0.0
 var _jump_buffer: float = 0.0
 var _is_crouching: bool = false
+var _sprint_toggled: bool = false
+var _crouch_toggled: bool = false
+var _gp_rt_was_down: bool = false
+var _gp_lt_was_down: bool = false
 var _slide_timer: float = 0.0
 var _slide_cd: float = 0.0
 var _slide_dir: Vector3 = Vector3.ZERO
@@ -145,6 +153,7 @@ var _ads_active: bool = false
 var _ads_blend: float = 0.0
 var _mace_combo: int = 0
 var _mace_combo_reset: float = 0.0
+var _dual_rev_next_left: bool = true
 var _mantle_cd: float = 0.0
 var momentum: float = 0.0
 var _momentum_decay_hold: float = 0.0
@@ -236,22 +245,41 @@ func is_weapon_unlocked(idx: int) -> bool:
 	return bool(unlocked_weapons.get(idx, false))
 
 
+func is_dual_wielding(idx: int = -1) -> bool:
+	var target := active_weapon if idx < 0 else idx
+	return bool(dual_wield.get(target, false))
+
+
+func get_mag_capacity(wid: int) -> int:
+	var base_cap: int = WEAPON_MAG_SIZE[clampi(wid, 0, WEAPON_MAG_SIZE.size() - 1)]
+	return base_cap * 2 if is_dual_wielding(wid) else base_cap
+
+
 func unlock_weapon(idx: int) -> Dictionary:
 	idx = clampi(idx, 0, WEAPON_COUNT - 1)
 	var newly := not is_weapon_unlocked(idx)
+	var dual_unlocked := false
 	unlocked_weapons[idx] = true
 	MenuUI.unlocked_weapons[idx] = true
 	var grant: int = WEAPON_UNLOCK_RESERVE[idx]
-	if idx != WeaponId.MACE:
+	if not newly and (idx == WeaponId.REVOLVER or idx == WeaponId.MACHINEGUN) and not is_dual_wielding(idx):
+		dual_wield[idx] = true
+		dual_unlocked = true
+		mag_ammo[idx] = get_mag_capacity(idx)
+		ammo[idx] = mini(WEAPON_MAX_RESERVE[idx], int(ammo.get(idx, 0)) + grant)
+		if active_weapon == idx and viewmodel:
+			viewmodel.set_dual_wield(true)
+			_ads_active = false
+	elif idx != WeaponId.MACE:
 		if newly:
-			mag_ammo[idx] = WEAPON_MAG_SIZE[idx]
+			mag_ammo[idx] = get_mag_capacity(idx)
 			ammo[idx] = mini(WEAPON_MAX_RESERVE[idx], int(ammo.get(idx, 0)) + grant)
 		else:
 			ammo[idx] = mini(WEAPON_MAX_RESERVE[idx], int(ammo.get(idx, 0)) + grant)
 	if newly:
 		select_weapon(idx)
 	emit_signal("stats_changed")
-	return {"newly_unlocked": newly, "bonus_ammo": grant}
+	return {"newly_unlocked": newly, "dual_unlocked": dual_unlocked, "bonus_ammo": grant}
 
 
 func select_weapon(idx: int) -> void:
@@ -266,7 +294,7 @@ func select_weapon(idx: int) -> void:
 		_bg_reload_timers[prev_wid] = maxf(0.15, _reload_timer)
 		_cancel_reload()
 	elif prev_wid != WeaponId.MACE:
-		var cap: int = WEAPON_MAG_SIZE[prev_wid]
+		var cap: int = get_mag_capacity(prev_wid)
 		var cur_m: int = int(mag_ammo.get(prev_wid, 0))
 		if cur_m < cap and (int(ammo.get(prev_wid, 0)) > 0 or god_mode):
 			if not _bg_reload_timers.has(prev_wid):
@@ -283,6 +311,8 @@ func select_weapon(idx: int) -> void:
 				viewmodel.trigger_reload_anim(_reload_timer)
 	if viewmodel:
 		viewmodel.set_active_weapon(active_weapon)
+		viewmodel.set_dual_wield(is_dual_wielding(active_weapon))
+		viewmodel.set_katana_mode(katana_mode)
 		if active_weapon == WeaponId.MORTAR:
 			viewmodel.set_bfg_loaded(god_mode or int(mag_ammo.get(WeaponId.MORTAR, 0)) > 0)
 	emit_signal("stats_changed")
@@ -310,10 +340,12 @@ func get_active_mag() -> int:
 
 
 func get_active_mag_size() -> int:
-	return WEAPON_MAG_SIZE[active_weapon]
+	return get_mag_capacity(active_weapon)
 
 
 func get_alt_fire_name() -> String:
+	if active_weapon == WeaponId.MACE:
+		return "Switch to Mace" if katana_mode else "Switch to Katana"
 	return WEAPON_ALT_NAMES[clampi(active_weapon, 0, WEAPON_ALT_NAMES.size() - 1)]
 
 
@@ -405,7 +437,7 @@ func add_momentum(amount: float, weapon_id: int = -1) -> void:
 func get_ammo_pitch_bonus() -> float:
 	if active_weapon == WeaponId.MACE or god_mode:
 		return 0.0
-	var cap: int = WEAPON_MAG_SIZE[active_weapon]
+	var cap: int = get_mag_capacity(active_weapon)
 	if cap <= 2:
 		return 0.0
 	var cur: int = int(mag_ammo.get(active_weapon, cap))
@@ -431,7 +463,7 @@ func notify_parry_success() -> void:
 func start_reload() -> bool:
 	if is_dead or victory or _is_reloading or active_weapon == WeaponId.MACE:
 		return false
-	var cap: int = WEAPON_MAG_SIZE[active_weapon]
+	var cap: int = get_mag_capacity(active_weapon)
 	var cur_mag: int = int(mag_ammo.get(active_weapon, 0))
 	var res: int = int(ammo.get(active_weapon, 0))
 	if cur_mag >= cap:
@@ -459,7 +491,7 @@ func _cancel_reload() -> void:
 
 
 func _finish_reload_for(wid: int, play_sound: bool = true) -> void:
-	var cap: int = WEAPON_MAG_SIZE[wid]
+	var cap: int = get_mag_capacity(wid)
 	if cap <= 0:
 		return
 	var cur_mag: int = int(mag_ammo.get(wid, 0))
@@ -518,6 +550,25 @@ func add_armor(amount: float) -> bool:
 	armor = minf(max_armor, armor + amount)
 	emit_signal("stats_changed")
 	return true
+
+
+func apply_overcharge(duration: float = 22.0) -> void:
+	overcharge_timer = maxf(overcharge_timer, duration)
+	add_screen_shake(0.24)
+	emit_signal("stats_changed")
+
+
+func apply_haste(duration: float = 20.0) -> void:
+	haste_timer = maxf(haste_timer, duration)
+	add_screen_shake(0.18)
+	emit_signal("stats_changed")
+
+
+func apply_mega_soul() -> void:
+	health = maxf(health, 150.0)
+	armor = maxf(armor, max_armor)
+	add_screen_shake(0.22)
+	emit_signal("stats_changed")
 
 
 func add_ammo(shells: int, bolts: int, mortar: int, rev: int = 12, mg: int = 40, astral: int = 2) -> void:
@@ -618,6 +669,10 @@ func _apply_recoil_kick(rec: float, yaw_spread: float = 0.35) -> void:
 func try_fire() -> bool:
 	if is_dead or victory or _fire_cd > 0.0 or _is_reloading:
 		return false
+	var is_dual := is_dual_wielding(active_weapon)
+	var is_dual_rev := is_dual and active_weapon == WeaponId.REVOLVER
+	var is_dual_both := is_dual and not is_dual_rev
+	var shots_to_fire := 1
 	if active_weapon != WeaponId.MACE and not god_mode:
 		var cur_mag := int(mag_ammo.get(active_weapon, 0))
 		if cur_mag <= 0:
@@ -630,10 +685,24 @@ func try_fire() -> bool:
 					combat_audio.play_2d("reload_start", 0.12, -6.0)
 			select_weapon(WeaponId.MACE)
 			return false
-		mag_ammo[active_weapon] = cur_mag - 1
+		shots_to_fire = 2 if (is_dual_both and cur_mag >= 2) else 1
+		mag_ammo[active_weapon] = cur_mag - shots_to_fire
+	elif is_dual_both:
+		shots_to_fire = 2
+
+	var dual_rev_fire_left := false
+	if is_dual_rev:
+		dual_rev_fire_left = _dual_rev_next_left
+		_dual_rev_next_left = not _dual_rev_next_left
 
 	_fire_cd = WEAPON_COOLDOWNS[active_weapon]
-	var rec: float = WEAPON_RECOIL[active_weapon]
+	if is_dual_rev:
+		_fire_cd *= 0.52
+	if active_weapon == WeaponId.MACE and katana_mode:
+		_fire_cd *= 0.88
+	if haste_timer > 0.0:
+		_fire_cd *= 0.72
+	var rec: float = WEAPON_RECOIL[active_weapon] * (1.28 if shots_to_fire == 2 else (0.86 if is_dual_rev else 1.0))
 	if _is_crouching:
 		rec *= 0.72
 	if _ads_blend > 0.35:
@@ -647,13 +716,23 @@ func try_fire() -> bool:
 			viewmodel.trigger_fire_anim(active_weapon, _mace_combo)
 	else:
 		if viewmodel:
-			viewmodel.trigger_fire_anim(active_weapon)
+			var fire_side := 2 if shots_to_fire == 2 else (1 if (is_dual_rev and dual_rev_fire_left) else 0)
+			viewmodel.trigger_fire_anim(active_weapon, 0, shots_to_fire == 2, fire_side)
 
 	var origin := camera.global_position
 	var forward := -camera.global_transform.basis.z.normalized()
 	if active_weapon == WeaponId.MORTAR and viewmodel:
 		viewmodel.set_bfg_loaded(god_mode or int(mag_ammo.get(WeaponId.MORTAR, 0)) > 0)
-	emit_signal("weapon_fired", active_weapon, origin, forward)
+	if shots_to_fire == 2:
+		var right := camera.global_transform.basis.x.normalized()
+		emit_signal("weapon_fired", active_weapon, origin + right * 0.13, (forward + right * 0.008).normalized())
+		emit_signal("weapon_fired", active_weapon, origin - right * 0.13, (forward - right * 0.008).normalized())
+	elif is_dual_rev:
+		var right := camera.global_transform.basis.x.normalized()
+		var side_sign := -1.0 if dual_rev_fire_left else 1.0
+		emit_signal("weapon_fired", active_weapon, origin + right * (0.13 * side_sign), forward)
+	else:
+		emit_signal("weapon_fired", active_weapon, origin, forward)
 	emit_signal("stats_changed")
 
 	if active_weapon != WeaponId.MACE and not god_mode:
@@ -670,17 +749,16 @@ func try_alt_fire() -> bool:
 
 	match active_weapon:
 		WeaponId.MACE:
-			# Timed Iron Parry / Deflect Stance (0.38s active window!)
-			if _parry_cd > 0.0:
-				return false
-			_parry_timer = 0.38
-			_parry_cd = 0.72
-			_alt_cd = 0.45
+			# Right-click toggles between Heavy Iron Mace & Crimson Katana (with brief swap-parry window!)
+			katana_mode = not katana_mode
+			_parry_timer = 0.28
+			_alt_cd = 0.28
 			if viewmodel:
-				viewmodel.trigger_parry_anim(0.38)
+				viewmodel.set_katana_mode(katana_mode)
 			if combat_audio:
-				combat_audio.play_2d("mace_swing", 0.08, -3.5)
+				combat_audio.play_2d("katana_swing" if katana_mode else "mace_swing", 0.06, -1.5)
 			emit_signal("weapon_alt_fired", active_weapon, origin, forward)
+			emit_signal("stats_changed")
 			return true
 
 		WeaponId.REVOLVER, WeaponId.CROSSBOW, WeaponId.MORTAR, WeaponId.MACHINEGUN:
@@ -786,6 +864,27 @@ func _try_ledge_mantle() -> bool:
 	return true
 
 
+func _read_gamepad_stick(ax_x: JoyAxis, ax_y: JoyAxis) -> Vector2:
+	var pads := Input.get_connected_joypads()
+	if pads.is_empty():
+		return Vector2.ZERO
+	var dev: int = pads[0]
+	var raw := Vector2(Input.get_joy_axis(dev, ax_x), Input.get_joy_axis(dev, ax_y))
+	var mag := raw.length()
+	var dz := clampf(MenuUI.gamepad_deadzone, 0.05, 0.45)
+	if mag < dz:
+		return Vector2.ZERO
+	return raw.normalized() * clampf((mag - dz) / (1.0 - dz), 0.0, 1.0)
+
+
+func _read_gamepad_triggers() -> Vector2:
+	var pads := Input.get_connected_joypads()
+	if pads.is_empty():
+		return Vector2.ZERO
+	var dev: int = pads[0]
+	return Vector2(Input.get_joy_axis(dev, JOY_AXIS_TRIGGER_LEFT), Input.get_joy_axis(dev, JOY_AXIS_TRIGGER_RIGHT))
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if is_dead or victory:
 		return
@@ -796,6 +895,21 @@ func _unhandled_input(event: InputEvent) -> void:
 		_pitch = clampf(_pitch + event.relative.y * sens * y_sign, -1.46, 1.46)
 		if viewmodel:
 			viewmodel.add_sway(event.relative * lerpf(1.0, 0.30, _ads_blend))
+	elif event is InputEventJoypadButton and event.pressed:
+		var jb := (event as InputEventJoypadButton).button_index
+		if jb == JOY_BUTTON_DPAD_UP:
+			_lantern_on = not _lantern_on
+			lantern.visible = _lantern_on
+			if combat_audio:
+				combat_audio.play_2d("reload_start", 0.08, -9.0)
+		elif jb == JOY_BUTTON_Y:
+			emit_signal("interact_requested", global_position)
+		elif jb == JOY_BUTTON_X:
+			start_reload()
+		elif jb == JOY_BUTTON_RIGHT_SHOULDER or jb == JOY_BUTTON_DPAD_RIGHT:
+			_cycle_weapon(1)
+		elif jb == JOY_BUTTON_DPAD_LEFT:
+			_cycle_weapon(-1)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		if event.is_action("lantern") or (not InputMap.has_action("lantern") and event.keycode == KEY_F):
 			_lantern_on = not _lantern_on
@@ -880,19 +994,49 @@ func _physics_process(delta: float) -> void:
 		if _reload_timer <= 0.0:
 			_finish_reload()
 
+	# Gamepad Right-Stick Look & Analog Triggers (RT = Fire, LT = ADS / Alt-Fire)
+	var rstick := _read_gamepad_stick(JOY_AXIS_RIGHT_X, JOY_AXIS_RIGHT_Y)
+	if rstick.length_squared() > 0.0001:
+		var rmag := rstick.length()
+		var curved := rstick.normalized() * pow(rmag, 1.55)
+		var g_sens := MenuUI.gamepad_sens * lerpf(1.0, WEAPON_ADS_SENS_MULT[active_weapon], _ads_blend)
+		rotate_y(-curved.x * g_sens * delta)
+		var y_sign := 1.0 if MenuUI.invert_y else -1.0
+		_pitch = clampf(_pitch + curved.y * g_sens * y_sign * delta, -1.46, 1.46)
+		if viewmodel:
+			viewmodel.add_sway(curved * 16.0 * lerpf(1.0, 0.30, _ads_blend))
+
+	var gp_trigs := _read_gamepad_triggers()
+	var gp_lt_down := gp_trigs.x > 0.35
+	var gp_rt_down := gp_trigs.y > 0.35
+	if gp_rt_down and not _gp_rt_was_down:
+		_fire_buffer = 0.11
+	if gp_lt_down and not _gp_lt_was_down and not WEAPON_HAS_ADS[active_weapon]:
+		try_alt_fire()
+	_gp_rt_was_down = gp_rt_down
+	_gp_lt_was_down = gp_lt_down
+
 	# Firing: Semi-auto uses crisp input buffer, full-auto fires continuously while held
-	if Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
-		if WEAPON_HAS_ADS[active_weapon]:
-			var rmb_down := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_action_pressed("alt_fire")
+	var can_combat_input := Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED or not Input.get_connected_joypads().is_empty()
+	if can_combat_input:
+		if WEAPON_HAS_ADS[active_weapon] and not is_dual_wielding(active_weapon):
+			var rmb_down := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_action_pressed("alt_fire") or gp_lt_down
 			_ads_active = rmb_down and not _is_reloading
 		else:
 			_ads_active = false
 		if WEAPON_FULL_AUTO[active_weapon]:
-			if Input.is_action_pressed("fire"):
+			if Input.is_action_pressed("fire") or gp_rt_down:
 				try_fire()
 		elif _fire_buffer > 0.0:
 			if try_fire():
 				_fire_buffer = 0.0
+
+	if _coyote_timer > 0.0:
+		pass
+	if overcharge_timer > 0.0:
+		overcharge_timer = maxf(0.0, overcharge_timer - delta)
+	if haste_timer > 0.0:
+		haste_timer = maxf(0.0, haste_timer - delta)
 
 	# Coyote time & jump input buffering
 	if is_on_floor():
@@ -912,6 +1056,7 @@ func _physics_process(delta: float) -> void:
 		_jump_buffer = 0.0
 		_coyote_timer = 0.0
 		_slide_timer = 0.0
+		_crouch_toggled = false
 		if dungeon and dungeon.is_lava_at(global_position):
 			velocity.y = JUMP_VEL_LAVA
 			if combat_audio:
@@ -931,10 +1076,32 @@ func _physics_process(delta: float) -> void:
 		input_dir.x -= 1.0
 	if Input.is_action_pressed("move_right"):
 		input_dir.x += 1.0
+	var lstick := _read_gamepad_stick(JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y)
+	if lstick.length_squared() > 0.0001:
+		input_dir += lstick
+		if input_dir.length() > 1.0:
+			input_dir = input_dir.normalized()
 
 	var wish := (transform.basis * Vector3(input_dir.x, 0.0, input_dir.y)).normalized()
-	var sprinting := Input.is_action_pressed("sprint") and input_dir.y <= 0.1 and not _is_crouching and not _ads_active
-	var want_crouch := Input.is_action_pressed("crouch")
+	var sprinting := false
+	if MenuUI.toggle_sprint:
+		if Input.is_action_just_pressed("sprint"):
+			_sprint_toggled = not _sprint_toggled
+		if input_dir.y > 0.1 or input_dir.length_squared() < 0.01 or _is_crouching or _ads_active:
+			_sprint_toggled = false
+		sprinting = _sprint_toggled
+	else:
+		_sprint_toggled = false
+		sprinting = Input.is_action_pressed("sprint") and input_dir.y <= 0.1 and not _is_crouching and not _ads_active
+
+	var want_crouch := false
+	if MenuUI.toggle_crouch:
+		if Input.is_action_just_pressed("crouch"):
+			_crouch_toggled = not _crouch_toggled
+		want_crouch = _crouch_toggled
+	else:
+		_crouch_toggled = false
+		want_crouch = Input.is_action_pressed("crouch")
 
 	var can_ads: bool = bool(WEAPON_HAS_ADS[active_weapon]) and not _is_reloading and _slide_timer <= 0.0 and _dash_timer <= 0.0
 	_ads_blend = lerpf(_ads_blend, 1.0 if (_ads_active and can_ads) else 0.0, clampf(delta * 14.0, 0.0, 1.0))
@@ -979,6 +1146,9 @@ func _physics_process(delta: float) -> void:
 			_slide_timer = 0.0
 	else:
 		var max_spd := CROUCH_SPEED if _is_crouching else (SPRINT_SPEED if sprinting else WALK_SPEED)
+		if haste_timer > 0.0:
+			max_spd *= 1.35
+			target_fov = MenuUI.fov_deg + 6.0
 		if _ads_blend > 0.05:
 			max_spd *= lerpf(1.0, 0.78, _ads_blend)
 		if dungeon and dungeon.has_method("is_water_at") and dungeon.is_water_at(global_position):

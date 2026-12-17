@@ -26,6 +26,18 @@ var _crucible_spawns: Array[Vector3] = []
 var _triggered_sectors: Dictionary = {}
 var _boss_banner_shown: bool = false
 var _los_wake_timer: float = 0.0
+var _sleeper_ambushes: Array[Dictionary] = []
+var _sleeper_check_t: float = 0.0
+
+
+class SleeperHitProxy extends StaticBody3D:
+	var manager: EncounterManager = null
+	var ambush_idx: int = -1
+
+	func take_damage(amount: float, knockback: Vector3 = Vector3.ZERO, hit_pos: Vector3 = Vector3.ZERO, _force_death_style: int = -1) -> bool:
+		if manager != null and ambush_idx >= 0:
+			return manager.trigger_sleeper_ambush(ambush_idx, amount, knockback, hit_pos)
+		return false
 
 
 func populate_dungeon() -> void:
@@ -61,6 +73,7 @@ func populate_dungeon() -> void:
 	total_enemies = enemies.size()
 	emit_signal("kill_count_changed", kills, total_enemies)
 	trigger_sector(0)
+	_setup_sleeper_ambushes()
 
 
 func _spawn_enemy(arch: int, pos: Vector3, sid: int, force_boss: bool = false,
@@ -177,16 +190,33 @@ func start_crucible_waves() -> void:
 	kills = 0
 	total_enemies = 0
 	_crucible_spawns = [
+		# Ground Floor Central Arena & Flanking Halls
 		dungeon.cell_center(17, 23),
 		dungeon.cell_center(29, 23),
 		dungeon.cell_center(23, 17),
-		dungeon.cell_center(18, 20),
-		dungeon.cell_center(28, 20),
-		dungeon.cell_center(18, 26),
-		dungeon.cell_center(28, 26),
+		dungeon.cell_center(13, 20),
+		dungeon.cell_center(13, 26),
+		dungeon.cell_center(33, 20),
+		dungeon.cell_center(33, 26),
+		dungeon.cell_center(21, 13),
+		dungeon.cell_center(25, 13),
+		# 2nd Floor Catwalk Galleries & Command Deck
+		dungeon.cell_center(9, 20),
+		dungeon.cell_center(9, 27),
+		dungeon.cell_center(40, 20),
+		dungeon.cell_center(40, 27),
+		dungeon.cell_center(16, 6),
+		dungeon.cell_center(30, 6),
+		# Sub-Floor Tunnels & Deep Basement Smelter Reactor
+		dungeon.cell_center(18, 32),
+		dungeon.cell_center(28, 32),
+		dungeon.cell_center(15, 42),
+		dungeon.cell_center(31, 42),
+		dungeon.cell_center(23, 44),
 	]
 	_crucible_next_t = 1.2
-	emit_signal("banner_requested", "THE CRUCIBLE — SURVIVE THE ENDLESS WAVES!", 3.2)
+	_setup_sleeper_ambushes()
+	emit_signal("banner_requested", "THE MEGA FOUNDRY CRUCIBLE — 3 FLOORS, 5 SECRETS, SURVIVE!", 3.6)
 
 
 func _spawn_crucible_wave() -> void:
@@ -216,7 +246,7 @@ func _spawn_crucible_wave() -> void:
 			[EnemyBase.Archetype.PIT_FIEND, "Pit Fiend, Crucible Lord", "pit_fiend"],
 			[EnemyBase.Archetype.STONE_BRUTE, "Catacomb Warden", "warden"],
 			[EnemyBase.Archetype.PIT_FIEND, "Ignis, Forge Fiend", "ignis"],
-			[EnemyBase.Archetype.BONE_ARCHER, "The Bone Archon", "archon"],
+			[EnemyBase.Archetype.ASHEN_ACOLYTE, "Ophanim, the All-Seeing", "archon"],
 			[EnemyBase.Archetype.ASHEN_OVERLORD, "Malakor, the Ashen Overlord", "malakor"],
 		]
 		var bd: Array = boss_defs[((crucible_wave / 5) - 1) % boss_defs.size()]
@@ -238,7 +268,27 @@ func _on_enemy_died(e: EnemyBase) -> void:
 			boss_enemy = null
 		if get_living_enemies().is_empty():
 			_crucible_next_t = 3.6
-			emit_signal("banner_requested", "WAVE %d CLEARED! — RESUPPLY DROPPED" % crucible_wave, 2.6)
+			var recharged := false
+			var purge_ready := false
+			if crucible_wave % 2 == 0 and dungeon and dungeon.has_method("rearm_smelter_purge"):
+				purge_ready = dungeon.rearm_smelter_purge()
+			if crucible_wave % 3 == 0 and dungeon and not dungeon.crucible_powerup_spawns.is_empty():
+				for ps in dungeon.crucible_powerup_spawns:
+					var ppos: Vector3 = ps.pos
+					var already_present := false
+					for pk in pickups:
+						if is_instance_valid(pk) and not pk.collected and pk.global_position.distance_to(ppos) < 1.8:
+							already_present = true
+							break
+					if not already_present:
+						_spawn_pickup(int(ps.kind), ppos)
+						recharged = true
+			if recharged:
+				emit_signal("banner_requested", "WAVE %d CLEARED! — RESUPPLY & SECRET POWERUPS RECHARGED!" % crucible_wave, 3.2)
+			elif purge_ready:
+				emit_signal("banner_requested", "WAVE %d CLEARED! — 2F SMELTER PURGE RE-ARMED!" % crucible_wave, 3.0)
+			else:
+				emit_signal("banner_requested", "WAVE %d CLEARED! — RESUPPLY DROPPED" % crucible_wave, 2.6)
 			# Drop fresh Health, Armor & Ammo resupply pickups around the arena
 			_spawn_pickup(PickupItem.Kind.HEALTH, dungeon.cell_center(20, 23))
 			_spawn_pickup(PickupItem.Kind.ARMOR, dungeon.cell_center(26, 23))
@@ -280,9 +330,98 @@ func _on_pickup_collected(_item: PickupItem, msg: String) -> void:
 	emit_signal("banner_requested", msg, 2.2)
 
 
+func _setup_sleeper_ambushes() -> void:
+	_sleeper_ambushes.clear()
+	if dungeon == null or dungeon.sleeper_corpse_candidates.is_empty():
+		return
+	var candidates: Array = dungeon.sleeper_corpse_candidates.duplicate()
+	var rng := RandomNumberGenerator.new()
+	rng.randomize() # True per-run randomness so players never know which corpses are live!
+	for i in range(candidates.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var tmp = candidates[i]
+		candidates[i] = candidates[j]
+		candidates[j] = tmp
+
+	var max_pick := maxi(2, int(round(float(candidates.size()) * 0.40)))
+	var target_pick := clampi(int(round(float(candidates.size()) * 0.30)), 1, mini(max_pick, candidates.size()))
+	for i in target_pick:
+		var cand: Dictionary = candidates[i]
+		var cnode: Node3D = cand.get("node", null)
+		if cnode == null or not is_instance_valid(cnode):
+			continue
+		var idx := _sleeper_ambushes.size()
+		# Attach a low-profile spy-check hitbox so shooting or slashing a sleeper wakes it immediately
+		var proxy := SleeperHitProxy.new()
+		proxy.name = "SleeperHitProxy"
+		proxy.collision_layer = 4
+		proxy.collision_mask = 0
+		proxy.manager = self
+		proxy.ambush_idx = idx
+		var cs := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = Vector3(1.05, 0.38, 1.45)
+		cs.shape = box
+		cs.position = Vector3(0.0, 0.20, 0.0)
+		proxy.add_child(cs)
+		cnode.add_child(proxy)
+
+		_sleeper_ambushes.append({
+			"corpse_node": cnode,
+			"pos": Vector3(cand.pos),
+			"rot_y": float(cand.rot_y),
+			"sector_id": int(cand.sector_id),
+			"trigger_dist": rng.randf_range(3.0, 4.3),
+			"triggered": false,
+		})
+
+
+func trigger_sleeper_ambush(idx: int, initial_dmg: float = 0.0, knockback: Vector3 = Vector3.ZERO, hit_pos: Vector3 = Vector3.ZERO) -> bool:
+	if idx < 0 or idx >= _sleeper_ambushes.size():
+		return false
+	var s: Dictionary = _sleeper_ambushes[idx]
+	if bool(s.triggered):
+		return false
+	s.triggered = true
+	var cnode: Node3D = s.corpse_node
+	if cnode != null and is_instance_valid(cnode):
+		cnode.queue_free()
+	var pos: Vector3 = s.pos
+	var e := _spawn_enemy(EnemyBase.Archetype.SKELETON_WARRIOR, pos, int(s.sector_id))
+	total_enemies = enemies.size()
+	emit_signal("kill_count_changed", kills, total_enemies)
+	var target_p := player.global_position if player != null else pos + Vector3(0, 0, 1)
+	e.trigger_ambush_rise(float(s.rot_y), target_p)
+	if initial_dmg > 0.0:
+		return e.take_damage(initial_dmg, knockback, hit_pos if hit_pos != Vector3.ZERO else pos + Vector3(0, 0.6, 0))
+	return false
+
+
+func _tick_sleeper_ambushes(delta: float) -> void:
+	if _sleeper_ambushes.is_empty() or player == null or dungeon == null:
+		return
+	_sleeper_check_t -= delta
+	if _sleeper_check_t > 0.0:
+		return
+	_sleeper_check_t = 0.12
+	var ppos := player.global_position
+	for i in _sleeper_ambushes.size():
+		var s: Dictionary = _sleeper_ambushes[i]
+		if bool(s.triggered):
+			continue
+		var spos: Vector3 = s.pos
+		if absf(ppos.y - spos.y) > 1.85:
+			continue
+		var d := ppos.distance_to(spos)
+		if d <= float(s.trigger_dist):
+			if dungeon.is_pos_reachable_open(ppos, spos, 6):
+				trigger_sleeper_ambush(i)
+
+
 func _process(delta: float) -> void:
 	if player == null or dungeon == null or player.is_dead:
 		return
+	_tick_sleeper_ambushes(delta)
 	if crucible_active:
 		if _crucible_next_t > 0.0:
 			_crucible_next_t -= delta

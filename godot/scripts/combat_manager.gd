@@ -29,6 +29,8 @@ var _shared_casing_mesh: CylinderMesh = null
 var _shared_brass_mat: StandardMaterial3D = null
 var _shared_hull_mat: StandardMaterial3D = null
 var _shared_tracer_mesh: BoxMesh = null
+var _sparks_explosion_scene: PackedScene = null
+var _singularity_core_scene: PackedScene = null
 
 
 func _ready() -> void:
@@ -48,6 +50,10 @@ func _ready() -> void:
 	_shared_hull_mat.roughness = 0.42
 	_shared_tracer_mesh = BoxMesh.new()
 	_shared_tracer_mesh.size = Vector3(0.018, 0.018, 1.0)
+	if ResourceLoader.exists("res://assets/models/vfx/sparksexplosion.glb"):
+		_sparks_explosion_scene = load("res://assets/models/vfx/sparksexplosion.glb") as PackedScene
+	if ResourceLoader.exists("res://assets/models/vfx/uttm_core__final.glb"):
+		_singularity_core_scene = load("res://assets/models/vfx/uttm_core__final.glb") as PackedScene
 
 	# Pre-warm procedural PBR combat decal sets (albedo + ORM roughness + emission)
 	for k in [
@@ -55,6 +61,7 @@ func _ready() -> void:
 		DecalLibrary.Kind.SCORCH,
 		DecalLibrary.Kind.MELT_SLAG,
 		DecalLibrary.Kind.ARCANE_BURN,
+		DecalLibrary.Kind.OIL_SPILL,
 	]:
 		DecalLibrary.get_set(k)
 
@@ -183,25 +190,33 @@ func _has_world_los(a: Vector3, b: Vector3) -> bool:
 
 
 func _fire_mace(origin: Vector3, forward: Vector3) -> void:
+	var is_katana := (player != null and player.katana_mode)
 	if combat_audio:
-		combat_audio.play_2d("mace_swing", 0.10, -2.0)
+		if is_katana:
+			combat_audio.play_2d("katana_swing", 0.08, -1.5)
+		else:
+			combat_audio.play_2d("mace_swing", 0.10, -2.0)
 
-	# 3-hit combo pacing: normal swings (26 dmg) sit cleanly below Revolver (35 dmg); 3rd overhead finisher deals 36 + guard break
+	# 3-hit combo pacing: Mace (26/36 dmg, 2.65m) vs Katana (24/35 dmg, 2.90m wider sleek arc, snappier swing)
 	var is_finisher := (player != null and player._mace_combo == 2)
-	var base_dmg := 36.0 if is_finisher else 26.0
+	var base_dmg := (35.0 if is_finisher else 24.0) if is_katana else (36.0 if is_finisher else 26.0)
+	var reach := 2.90 if is_katana else 2.65
+	var arc_dot := 0.36 if is_katana else 0.45
 	var hit_any := false
 	if encounter_manager and encounter_manager.has_method("get_living_enemies"):
 		for e in encounter_manager.get_living_enemies():
 			var hit_p: Vector3 = e.global_position + Vector3(0, 1.0, 0)
 			var to_e: Vector3 = hit_p - origin
 			var dist := to_e.length()
-			if dist <= 2.65 and forward.dot(to_e.normalized()) > 0.45 and _has_world_los(origin, hit_p):
+			if dist <= reach and forward.dot(to_e.normalized()) > arc_dot and _has_world_los(origin, hit_p):
 				if is_finisher and e.has_method("break_guard"):
 					e.break_guard()
-				# Skilled Iron Parry riposte bonus on already-staggered enemies
+				# Skilled Parry/Swap riposte bonus on already-staggered enemies
 				var dmg := base_dmg * (1.35 if e.state == EnemyBase.State.STAGGER else 1.0)
 				var killed: bool = e.take_damage(dmg, forward * (7.5 if is_finisher else 5.2), hit_p)
 				spawn_blood_burst(hit_p, -forward)
+				if is_katana:
+					spawn_spark_burst(hit_p, -forward, Color(1.0, 0.24, 0.18), 8, 0.24)
 				spawn_decal(e.global_position + Vector3(0, 0.05, 0), Vector3.UP, false)
 				spawn_wall_splatter(hit_p, forward, 1, 2.0)
 				last_hit_was_glance = false
@@ -222,7 +237,7 @@ func _fire_mace(origin: Vector3, forward: Vector3) -> void:
 
 	# Check wall or breakable urn strike
 	var space := get_world_3d().direct_space_state
-	var q := PhysicsRayQueryParameters3D.create(origin, origin + forward * 2.55, 1 | 4)
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + forward * (2.80 if is_katana else 2.55), 1 | 4)
 	var hit := space.intersect_ray(q)
 	if not hit.is_empty():
 		var col = hit.collider
@@ -230,7 +245,7 @@ func _fire_mace(origin: Vector3, forward: Vector3) -> void:
 		if res.hit:
 			emit_signal("enemy_hit_confirmed", bool(res.killed), bool(res.crit))
 		else:
-			spawn_spark_burst(hit.position, hit.normal, Color(1.0, 0.78, 0.35))
+			spawn_spark_burst(hit.position, hit.normal, Color(1.0, 0.36, 0.22) if is_katana else Color(1.0, 0.78, 0.35))
 			if combat_audio:
 				combat_audio.play_3d("mace_hit", hit.position, 0.15, -4.0)
 
@@ -448,38 +463,51 @@ func _fire_astral_singularity(origin: Vector3, forward: Vector3) -> void:
 	add_child(root)
 	root.global_position = target_p
 
-	var core := MeshInstance3D.new()
-	var sph := SphereMesh.new()
-	sph.radius = 0.42
-	sph.height = 0.84
-	core.mesh = sph
-	var cmat := StandardMaterial3D.new()
-	cmat.albedo_color = Color(0.22, 0.06, 0.02)
-	cmat.emission_enabled = true
-	cmat.emission = Color(1.0, 0.34, 0.04)
-	cmat.emission_energy_multiplier = 4.5
-	core.material_override = cmat
-	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(core)
+	var spin_node: Node3D = null
+	if _singularity_core_scene != null:
+		var core_inst := _singularity_core_scene.instantiate() as Node3D
+		if core_inst != null:
+			_disable_shadows_recursive(core_inst)
+			core_inst.scale = Vector3.ONE * 0.06
+			root.add_child(core_inst)
+			var ctw := create_tween()
+			ctw.tween_property(core_inst, "scale", Vector3.ONE * 0.82, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			spin_node = core_inst
 
-	var ring := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.65
-	tm.outer_radius = 0.82
-	ring.mesh = tm
-	var rmat := StandardMaterial3D.new()
-	rmat.albedo_color = Color(1.0, 0.64, 0.16, 0.88)
-	rmat.emission_enabled = true
-	rmat.emission = Color(1.0, 0.50, 0.10)
-	rmat.emission_energy_multiplier = 4.6
-	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	ring.material_override = rmat
-	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(ring)
+	if spin_node == null:
+		var core := MeshInstance3D.new()
+		var sph := SphereMesh.new()
+		sph.radius = 0.42
+		sph.height = 0.84
+		core.mesh = sph
+		var cmat := StandardMaterial3D.new()
+		cmat.albedo_color = Color(0.22, 0.06, 0.02)
+		cmat.emission_enabled = true
+		cmat.emission = Color(1.0, 0.34, 0.04)
+		cmat.emission_energy_multiplier = 4.5
+		core.material_override = cmat
+		core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(core)
+
+		var ring := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.65
+		tm.outer_radius = 0.82
+		ring.mesh = tm
+		var rmat := StandardMaterial3D.new()
+		rmat.albedo_color = Color(1.0, 0.64, 0.16, 0.88)
+		rmat.emission_enabled = true
+		rmat.emission = Color(1.0, 0.50, 0.10)
+		rmat.emission_energy_multiplier = 4.6
+		rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		ring.material_override = rmat
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(ring)
+		spin_node = ring
 
 	var vl := OmniLight3D.new()
-	vl.light_color = Color(0.45, 0.72, 1.0)
+	vl.light_color = Color(0.55, 0.68, 1.0)
 	vl.light_energy = 7.5
 	vl.omni_range = 12.0
 	vl.shadow_enabled = false
@@ -487,7 +515,7 @@ func _fire_astral_singularity(origin: Vector3, forward: Vector3) -> void:
 
 	_singularities.append({
 		"node": root,
-		"ring": ring,
+		"ring": spin_node,
 		"pos": target_p,
 		"ttl": 2.6,
 		"tick": 0.0,
@@ -576,26 +604,99 @@ func trigger_cryo_burst(pos: Vector3, radius: float = 5.8) -> int:
 	return frozen
 
 
+func _make_floor_decal(kind: int, diam: float, yaw: float, em_energy: float = 0.0, mod_col: Color = Color.WHITE) -> Decal:
+	var tset := DecalLibrary.get_set(kind)
+	var d := Decal.new()
+	d.texture_albedo = tset.albedo
+	d.texture_orm = tset.orm
+	if tset.emission != null:
+		d.texture_emission = tset.emission
+		d.emission_energy = em_energy
+	d.modulate = mod_col
+	d.size = Vector3(diam, 0.85, diam)
+	d.cull_mask = 1
+	d.distance_fade_enabled = true
+	d.distance_fade_begin = 34.0
+	d.distance_fade_length = 12.0
+	d.rotation.y = yaw
+	return d
+
+
+func _make_pool_fire_particles(radius: float, flame_col: Color, amount: int = 28) -> GPUParticles3D:
+	var fp := GPUParticles3D.new()
+	fp.amount = amount
+	fp.lifetime = 0.78
+	fp.randomness = 0.45
+	fp.position = Vector3(0.0, 0.08, 0.0)
+	var pmat := ParticleProcessMaterial.new()
+	pmat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_RING
+	pmat.emission_ring_axis = Vector3(0.0, 1.0, 0.0)
+	pmat.emission_ring_height = 0.06
+	pmat.emission_ring_radius = radius * 0.78
+	pmat.emission_ring_inner_radius = 0.08
+	pmat.direction = Vector3(0.0, 1.0, 0.0)
+	pmat.spread = 22.0
+	pmat.gravity = Vector3(0.0, 1.85, 0.0)
+	pmat.initial_velocity_min = 0.45
+	pmat.initial_velocity_max = 1.25
+	pmat.scale_min = 0.42
+	pmat.scale_max = 0.92
+	var grad := Gradient.new()
+	grad.set_color(0, Color(1.0, 0.94, 0.68, 0.90))
+	grad.add_point(0.35, Color(flame_col.r, flame_col.g, flame_col.b, 0.82))
+	grad.set_color(1, Color(flame_col.r * 0.45, flame_col.g * 0.14, 0.02, 0.0))
+	var gtex := GradientTexture1D.new()
+	gtex.gradient = grad
+	pmat.color_ramp = gtex
+	fp.process_material = pmat
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.72, 1.05)
+	var qmat := StandardMaterial3D.new()
+	qmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	qmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	qmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	qmat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	qmat.vertex_color_use_as_albedo = true
+	if _shared_particle_tex != null:
+		qmat.albedo_texture = _shared_particle_tex
+	qmat.emission_enabled = true
+	qmat.emission = flame_col
+	qmat.emission_energy_multiplier = 2.4
+	qm.material = qmat
+	fp.draw_pass_1 = qm
+	fp.visibility_range_end = 40.0
+	return fp
+
+
 func spawn_oil_slick(pos: Vector3, radius: float = 2.6) -> void:
-	var mi := MeshInstance3D.new()
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = radius
-	cyl.bottom_radius = radius * 1.04
-	cyl.height = 0.028
-	cyl.radial_segments = 18
-	mi.mesh = cyl
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.05, 0.06, 0.09, 0.88)
-	mat.metallic = 0.62
-	mat.roughness = 0.08
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
-	mi.global_position = Vector3(pos.x, pos.y + 0.016, pos.z)
+	# Organic floor-projected oil spill decals (no flat geometric CylinderMesh circle)
+	var root := Node3D.new()
+	add_child(root)
+	root.global_position = Vector3(pos.x, pos.y + 0.03, pos.z)
+	var oil_decals: Array[Decal] = []
+	var main_yaw := randf() * TAU
+	var main_d := _make_floor_decal(DecalLibrary.Kind.OIL_SPILL, radius * 2.1, main_yaw, 0.0, Color(0.82, 0.86, 0.94, 0.92))
+	root.add_child(main_d)
+	oil_decals.append(main_d)
+	var sat_offsets: Array[Dictionary] = []
+	for s_i in 2:
+		var ang := main_yaw + float(s_i) * PI * 0.85 + randf_range(-0.4, 0.4)
+		var dist := radius * randf_range(0.32, 0.56)
+		var off := Vector3(cos(ang) * dist, 0.0, sin(ang) * dist)
+		var s_diam := radius * randf_range(0.95, 1.35)
+		var s_yaw := randf() * TAU
+		var sd := _make_floor_decal(DecalLibrary.Kind.OIL_SPILL, s_diam, s_yaw, 0.0, Color(0.82, 0.86, 0.94, 0.84))
+		sd.position = off
+		root.add_child(sd)
+		oil_decals.append(sd)
+		sat_offsets.append({"off": off, "diam": s_diam, "yaw": s_yaw})
 	_oil_slicks.append({
-		"node": mi,
-		"mat": mat,
+		"node": root,
+		"oil_decals": oil_decals,
+		"fire_decals": [],
+		"sat_offsets": sat_offsets,
+		"main_yaw": main_yaw,
+		"fire_fx": null,
 		"origin": pos,
 		"radius": radius,
 		"ignited": false,
@@ -621,17 +722,28 @@ func ignite_oil_near(pos: Vector3, radius: float = 3.2) -> int:
 				slick.ignited = true
 				slick.ttl = 7.5
 				slick.tick = 0.08
-				var mat: StandardMaterial3D = slick.mat
-				mat.albedo_color = Color(1.0, 0.42, 0.08, 0.94)
-				mat.emission_enabled = true
-				mat.emission = Color(1.0, 0.36, 0.06)
-				mat.emission_energy_multiplier = 4.5
+				var srad: float = float(slick.radius)
+				var fire_decals: Array[Decal] = []
+				var fire_mod := Color(1.0, 0.44, 0.08, 0.92)
+				var fmain := _make_floor_decal(DecalLibrary.Kind.MELT_SLAG, srad * 2.05, float(slick.main_yaw), 2.2, fire_mod)
+				slick.node.add_child(fmain)
+				fire_decals.append(fmain)
+				for so_d in slick.sat_offsets:
+					var fsat := _make_floor_decal(DecalLibrary.Kind.MELT_SLAG, float(so_d.diam), float(so_d.yaw), 1.8, fire_mod)
+					fsat.position = so_d.off
+					slick.node.add_child(fsat)
+					fire_decals.append(fsat)
+				slick.fire_decals = fire_decals
+				if DisplayServer.get_name() != "headless":
+					var fp := _make_pool_fire_particles(srad, Color(1.0, 0.44, 0.08), 32)
+					slick.node.add_child(fp)
+					slick.fire_fx = fp
 				var fl := OmniLight3D.new()
 				fl.light_color = Color(1.0, 0.48, 0.14)
-				fl.light_energy = 5.0
-				fl.omni_range = float(slick.radius) * 3.2
+				fl.light_energy = 4.6
+				fl.omni_range = srad * 3.2
 				fl.shadow_enabled = false
-				fl.position = Vector3(0, 0.55, 0)
+				fl.position = Vector3(0, 0.65, 0)
 				slick.node.add_child(fl)
 				slick.light = fl
 				spawn_spark_burst(so + Vector3(0, 0.2, 0), Vector3.UP, Color(1.0, 0.55, 0.14), 24, 0.55)
@@ -640,7 +752,7 @@ func ignite_oil_near(pos: Vector3, radius: float = 3.2) -> int:
 				ignited_count += 1
 				# Chain-ignite overlapping adjacent oil slicks
 				queue.append(so)
-				radii.append(float(slick.radius) + 1.4)
+				radii.append(srad + 1.4)
 	return ignited_count
 
 
@@ -715,6 +827,7 @@ func _trigger_explosion(pos: Vector3, max_dmg: float, radius: float, from_player
 	if combat_audio:
 		combat_audio.play_3d("mortar_explode", pos, 0.10, 1.0)
 	spawn_spark_burst(pos, Vector3.UP, col, 28, 0.55)
+	_spawn_explosion_burst_vfx(pos + Vector3(0.0, 0.55, 0.0), col, clampf(radius * 0.28, 0.95, 2.1), 0.50)
 	spawn_decal(pos, Vector3.UP, true, 2.2)
 
 	# Brief explosion flash light
@@ -815,27 +928,39 @@ func spawn_magma_pool(origin: Vector3, radius: float = 2.2, duration: float = 5.
 			if not rhit.is_empty():
 				floor_y = float(rhit.position.y) + 0.05
 	origin = Vector3(origin.x, floor_y, origin.z)
-	var mi := MeshInstance3D.new()
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = radius
-	cyl.bottom_radius = radius * 1.06
-	cyl.height = 0.08
-	cyl.radial_segments = 18
-	mi.mesh = cyl
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(1.0, 0.32, 0.04, 0.88)
-	mat.emission_enabled = true
-	mat.emission = Color(1.0, 0.36, 0.05)
-	mat.emission_energy_multiplier = 3.2
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
-	mi.global_position = origin
+	# Organic floor-projected molten magma decals + rising flame wisps (no flat CylinderMesh circle)
+	var root := Node3D.new()
+	add_child(root)
+	root.global_position = origin
+	var magma_decals: Array[Decal] = []
+	var m_yaw := randf() * TAU
+	var m_mod := Color(1.0, 0.34, 0.05, 0.92)
+	var md := _make_floor_decal(DecalLibrary.Kind.MELT_SLAG, radius * 2.1, m_yaw, 2.4, m_mod)
+	root.add_child(md)
+	magma_decals.append(md)
+	for s_i in 2:
+		var ang := m_yaw + float(s_i) * PI * 0.9 + randf_range(-0.4, 0.4)
+		var dist := radius * randf_range(0.30, 0.54)
+		var sd := _make_floor_decal(DecalLibrary.Kind.MELT_SLAG, radius * randf_range(0.85, 1.25), randf() * TAU, 1.9, m_mod)
+		sd.position = Vector3(cos(ang) * dist, 0.0, sin(ang) * dist)
+		root.add_child(sd)
+		magma_decals.append(sd)
+	var m_fx: GPUParticles3D = null
+	if DisplayServer.get_name() != "headless":
+		m_fx = _make_pool_fire_particles(radius * 0.85, Color(1.0, 0.36, 0.05), 20)
+		root.add_child(m_fx)
+	var ml := OmniLight3D.new()
+	ml.light_color = Color(1.0, 0.40, 0.08)
+	ml.light_energy = 3.2
+	ml.omni_range = radius * 2.6
+	ml.shadow_enabled = false
+	ml.position = Vector3(0.0, 0.50, 0.0)
+	root.add_child(ml)
 	_magma_pools.append({
-		"node": mi,
-		"mat": mat,
+		"node": root,
+		"decals": magma_decals,
+		"fire_fx": m_fx,
+		"light": ml,
 		"origin": origin,
 		"radius": radius,
 		"ttl": duration,
@@ -1051,10 +1176,77 @@ func _spawn_particle_cloud(pos: Vector3, col: Color, count: int, life: float, gr
 	return p
 
 
-func spawn_death_explosion(pos: Vector3, gib_col: Color, is_boss: bool = false) -> void:
+func _disable_shadows_recursive(n: Node) -> void:
+	if n is GeometryInstance3D:
+		(n as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for c in n.get_children():
+		_disable_shadows_recursive(c)
+
+
+func _collect_explosion_mats(n: Node, tint_col: Color, out_mats: Array[StandardMaterial3D]) -> void:
+	if n is MeshInstance3D:
+		var mi := n as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if mi.mesh != null and mi.mesh.get_surface_count() > 0:
+			var base_mat: Material = mi.mesh.surface_get_material(0)
+			var sm: StandardMaterial3D = null
+			if base_mat is StandardMaterial3D:
+				sm = (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+			else:
+				sm = StandardMaterial3D.new()
+			sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			sm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+			sm.cull_mode = BaseMaterial3D.CULL_DISABLED
+			sm.albedo_color = tint_col.lightened(0.28)
+			sm.albedo_color.a = 0.95
+			sm.emission_enabled = true
+			sm.emission = tint_col
+			sm.emission_energy_multiplier = 4.4
+			mi.material_override = sm
+			out_mats.append(sm)
+	for c in n.get_children():
+		_collect_explosion_mats(c, tint_col, out_mats)
+
+
+func _spawn_explosion_burst_vfx(pos: Vector3, tint_col: Color, peak_scale: float = 1.35, duration: float = 0.50) -> void:
+	if _sparks_explosion_scene == null:
+		return
+	var pivot := Node3D.new()
+	add_child(pivot)
+	pivot.global_position = pos
+	pivot.rotation = Vector3(randf_range(-0.22, 0.22), randf_range(0.0, TAU), randf_range(-0.22, 0.22))
+	pivot.scale = Vector3.ONE * (peak_scale * 0.14)
+
+	var mats: Array[StandardMaterial3D] = []
+	for layer_i in 2:
+		var layer_holder := Node3D.new()
+		if layer_i == 1:
+			layer_holder.rotation = Vector3(0.58, PI * 0.52, -0.34)
+			layer_holder.scale = Vector3.ONE * 0.86
+		pivot.add_child(layer_holder)
+		var inst := _sparks_explosion_scene.instantiate() as Node3D
+		if inst != null:
+			# Recenter sparksexplosion.glb around its mesh AABB center (-0.288, 2.719, 0.272)
+			inst.position = Vector3(0.2881, -2.7188, -0.2716)
+			layer_holder.add_child(inst)
+			_collect_explosion_mats(inst, tint_col, mats)
+
+	var expand_t := duration * 0.28
+	var fade_t := duration * 0.72
+	var spin_target := pivot.rotation.y + randf_range(0.7, 1.45)
+	var tw := create_tween()
+	tw.tween_property(pivot, "scale", Vector3.ONE * peak_scale, expand_t).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(pivot, "rotation:y", spin_target, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(pivot, "scale", Vector3.ONE * (peak_scale * 1.42), fade_t).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	for sm in mats:
+		tw.parallel().tween_property(sm, "albedo_color:a", 0.0, fade_t).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tw.parallel().tween_property(sm, "emission_energy_multiplier", 0.0, fade_t).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_callback(pivot.queue_free)
+
+
+func spawn_death_explosion(pos: Vector3, _gib_col: Color, is_boss: bool = false) -> void:
 	var center := pos + Vector3(0.0, 0.95, 0.0)
-	var gib_count := 32 if is_boss else 18
-	spawn_gibs(center, gib_col, gib_count, 1.55 if is_boss else 1.35, 0.35, Color(1.0, 0.42, 0.06))
+	_spawn_explosion_burst_vfx(center, Color(1.0, 0.56, 0.18), 2.15 if is_boss else 1.35, 0.62 if is_boss else 0.48)
 
 	# Central + satellite wet blood splatters + wall splatter projection
 	spawn_decal_kind(pos + Vector3(0.0, 0.04, 0.0), Vector3.UP, DecalLibrary.Kind.FRESH_BLOOD, 2.3 if is_boss else 1.55)
@@ -1069,11 +1261,11 @@ func spawn_death_explosion(pos: Vector3, gib_col: Color, is_boss: bool = false) 
 	# Blast flash light
 	_spawn_flash_light(center, Color(1.0, 0.40, 0.10), 14.0 if is_boss else 9.0, 11.0 if is_boss else 7.5, 0.42 if is_boss else 0.28)
 
-	# Expanding additive shockwave ring
+	# Brief crisp additive shockwave ring
 	var ring := MeshInstance3D.new()
 	var tm := TorusMesh.new()
-	tm.inner_radius = 0.35
-	tm.outer_radius = 0.55
+	tm.inner_radius = 0.42
+	tm.outer_radius = 0.50
 	tm.rings = 18
 	tm.ring_segments = 8
 	ring.mesh = tm
@@ -1081,16 +1273,16 @@ func spawn_death_explosion(pos: Vector3, gib_col: Color, is_boss: bool = false) 
 	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	rmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	rmat.albedo_color = Color(1.0, 0.46, 0.12, 0.85)
+	rmat.albedo_color = Color(1.0, 0.46, 0.12, 0.55)
 	rmat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	ring.material_override = rmat
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ring)
 	ring.global_position = center
-	var end_scale := 6.8 if is_boss else 4.2
+	var end_scale := 4.2 if is_boss else 2.6
 	var rtw := create_tween()
-	rtw.tween_property(ring, "scale", Vector3(end_scale, 0.35, end_scale), 0.34 if is_boss else 0.26).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	rtw.parallel().tween_property(rmat, "albedo_color:a", 0.0, 0.34 if is_boss else 0.26)
+	rtw.tween_property(ring, "scale", Vector3(end_scale, 0.25, end_scale), 0.30 if is_boss else 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	rtw.parallel().tween_property(rmat, "albedo_color:a", 0.0, 0.30 if is_boss else 0.22)
 	rtw.tween_callback(ring.queue_free)
 
 	# Arterial mist + fiery sparks
@@ -1162,38 +1354,25 @@ func spawn_death_melt_vfx(pos: Vector3, melt_col: Color, is_boss: bool = false) 
 	var dur := 1.95 if is_boss else 1.45
 	var max_rad := 1.85 if is_boss else 1.15
 
-	# Persistent oxidized slag stain left behind after the melting puddle cools
-	spawn_decal_kind(pos + Vector3(0.0, 0.04, 0.0), Vector3.UP, DecalLibrary.Kind.MELT_SLAG, 2.1 if is_boss else 1.45, 0.28)
-
-	# Glistening expanding slag/ichor puddle
-	var puddle := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 1.0
-	cm.bottom_radius = 1.08
-	cm.height = 0.03
-	cm.radial_segments = 20
-	puddle.mesh = cm
-	var pmat := StandardMaterial3D.new()
-	pmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	pmat.albedo_color = melt_col.darkened(0.55)
-	pmat.albedo_color.a = 0.92
-	pmat.roughness = 0.08
-	pmat.metallic = 0.22
-	pmat.emission_enabled = true
-	pmat.emission = melt_col
-	pmat.emission_energy_multiplier = 2.2
-	puddle.material_override = pmat
-	puddle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(puddle)
-	puddle.global_position = pos + Vector3(0.0, 0.025, 0.0)
-	puddle.scale = Vector3(0.18, 1.0, 0.18)
-
-	var ptw := create_tween()
-	ptw.tween_property(puddle, "scale", Vector3(max_rad, 1.0, max_rad), dur * 0.78).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	ptw.tween_interval(2.4)
-	ptw.tween_property(pmat, "albedo_color:a", 0.0, 1.2)
-	ptw.parallel().tween_property(pmat, "emission_energy_multiplier", 0.0, 1.2)
-	ptw.tween_callback(puddle.queue_free)
+	# Organic splatter slag/ichor decals that cool from molten glow into dark oxidized residue
+	# (replaces the old geometric CylinderMesh disc that looked like a flat orange circle)
+	var main_dec := spawn_decal_kind(pos + Vector3(0.0, 0.04, 0.0), Vector3.UP, DecalLibrary.Kind.MELT_SLAG, 2.0 if is_boss else 1.35, 1.45)
+	if main_dec != null:
+		main_dec.modulate = Color(1.0, 0.58, 0.30, 1.0) if melt_col.r > melt_col.g else Color(0.65, 1.0, 0.65, 1.0)
+		var dtw := create_tween()
+		dtw.tween_interval(dur * 0.45)
+		dtw.tween_property(main_dec, "emission_energy", 0.22, dur + 1.4).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	spawn_decal_kind(pos + Vector3(0.0, 0.04, 0.0), Vector3.UP, DecalLibrary.Kind.SCORCH, 1.45 if is_boss else 0.95)
+	var sat_count := 3 if is_boss else 2
+	for _s in sat_count:
+		var ang := randf_range(0.0, TAU)
+		var rad := randf_range(0.55, 1.25 if is_boss else 0.85)
+		var sat_dec := spawn_decal_kind(pos + Vector3(cos(ang) * rad, 0.04, sin(ang) * rad), Vector3.UP, DecalLibrary.Kind.MELT_SLAG, randf_range(0.45, 0.78), 0.95)
+		if sat_dec != null:
+			sat_dec.modulate = Color(1.0, 0.58, 0.30, 1.0) if melt_col.r > melt_col.g else Color(0.65, 1.0, 0.65, 1.0)
+			var stw_d := create_tween()
+			stw_d.tween_interval(dur * 0.35)
+			stw_d.tween_property(sat_dec, "emission_energy", 0.14, dur + 1.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 
 	# Pulsing puddle light
 	_spawn_flash_light(pos + Vector3(0.0, 0.45, 0.0), melt_col, 5.2 if is_boss else 3.6, 7.5 if is_boss else 5.2, dur + 0.6)
@@ -1216,8 +1395,8 @@ func spawn_death_shatter_vfx(pos: Vector3, height: float, is_boss: bool = false)
 	var arc_col := Color(0.45, 0.85, 1.0)
 	var violet_col := Color(0.76, 0.34, 1.0)
 
-	# Glowing crystal/soul shards + persistent violet-frost arcane burn decal
-	spawn_gibs(center, Color(0.25, 0.35, 0.55), 26 if is_boss else 16, 1.45 if is_boss else 1.25, 0.75, arc_col)
+	# Arcane explosion burst + persistent violet-frost arcane burn decal
+	_spawn_explosion_burst_vfx(center, arc_col, 2.0 if is_boss else 1.25, 0.58 if is_boss else 0.45)
 	spawn_decal_kind(pos + Vector3(0.0, 0.04, 0.0), Vector3.UP, DecalLibrary.Kind.ARCANE_BURN, 2.0 if is_boss else 1.35, 0.52)
 
 	# Arcane detonation flash
@@ -1368,8 +1547,9 @@ func _process(delta: float) -> void:
 		else:
 			var rnode: Node3D = sg.ring
 			if is_instance_valid(rnode):
-				rnode.rotation.y += delta * 6.5
-				rnode.rotation.x += delta * 4.2
+				rnode.rotation.y += delta * 3.8
+				rnode.rotation.x += delta * 1.4
+				rnode.rotation.z += delta * 0.9
 			sg.tick = float(sg.tick) - delta
 			var do_tick := float(sg.tick) <= 0.0
 			if do_tick:
@@ -1402,15 +1582,25 @@ func _process(delta: float) -> void:
 		if bool(slick.ignited):
 			slick.ttl = float(slick.ttl) - delta
 			if slick.ttl <= 0.0:
+				var so_end: Vector3 = slick.origin
+				var srad_end: float = float(slick.radius)
 				slick.node.queue_free()
 				_oil_slicks.remove_at(oi)
+				spawn_decal_kind(so_end + Vector3(0.0, 0.04, 0.0), Vector3.UP, DecalLibrary.Kind.SCORCH, srad_end * 1.55)
 			else:
-				var fade := clampf(float(slick.ttl) / 1.5, 0.0, 1.0)
-				var smat: StandardMaterial3D = slick.mat
-				smat.albedo_color.a = 0.94 * fade
-				smat.emission_energy_multiplier = (3.8 + sin(float(Time.get_ticks_msec()) * 0.015) * 0.9) * fade
+				var fade := clampf(float(slick.ttl) / 1.8, 0.0, 1.0)
+				var flick := 1.0 + sin(float(Time.get_ticks_msec()) * 0.016) * 0.22
+				for fd in slick.fire_decals:
+					if is_instance_valid(fd):
+						(fd as Decal).albedo_mix = fade
+						(fd as Decal).emission_energy = 2.1 * flick * fade
+				for od in slick.oil_decals:
+					if is_instance_valid(od):
+						(od as Decal).albedo_mix = fade
+				if slick.fire_fx != null and is_instance_valid(slick.fire_fx):
+					(slick.fire_fx as GPUParticles3D).emitting = float(slick.ttl) > 1.0
 				if slick.light and is_instance_valid(slick.light):
-					(slick.light as OmniLight3D).light_energy = 5.0 * fade
+					(slick.light as OmniLight3D).light_energy = 4.6 * flick * fade
 				slick.tick = float(slick.tick) - delta
 				if slick.tick <= 0.0:
 					slick.tick = 0.42
@@ -1438,8 +1628,16 @@ func _process(delta: float) -> void:
 				mp.node.queue_free()
 			_magma_pools.remove_at(m)
 		else:
-			var mat: StandardMaterial3D = mp.mat
-			mat.albedo_color.a = clampf(float(mp.ttl) / minf(1.2, float(mp.max_ttl)), 0.0, 1.0) * 0.85
+			var mfade := clampf(float(mp.ttl) / minf(1.4, float(mp.max_ttl)), 0.0, 1.0)
+			var mflick := 1.0 + sin(float(Time.get_ticks_msec()) * 0.013) * 0.18
+			for md in mp.decals:
+				if is_instance_valid(md):
+					(md as Decal).albedo_mix = mfade
+					(md as Decal).emission_energy = 2.2 * mflick * mfade
+			if mp.fire_fx != null and is_instance_valid(mp.fire_fx):
+				(mp.fire_fx as GPUParticles3D).emitting = float(mp.ttl) > 0.9
+			if mp.light != null and is_instance_valid(mp.light):
+				(mp.light as OmniLight3D).light_energy = 3.2 * mflick * mfade
 			mp.tick = float(mp.tick) - delta
 			if mp.tick <= 0.0 and player and not player.is_dead:
 				var flat_d := Vector2(player.global_position.x - mp.origin.x, player.global_position.z - mp.origin.z).length()

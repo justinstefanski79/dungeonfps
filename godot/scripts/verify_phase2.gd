@@ -381,8 +381,8 @@ func _run_checks(main_node: Node) -> void:
 	if not _assert(dungeon.update_veil_lantern(dungeon.secret_pos + Vector3(2.0, 0.0, 0.0), true, 0.5) > 0.1,
 		"Occult Veil Lantern failed to reveal secret wall runes"):
 		return
-	if not _assert(menu._nav_btns.size() == 4 and menu._tab_pages.size() == 4 and main_node._title_cam != null,
-		"4-tab Artistic Settings menu or Title Diorama camera missing"):
+	if not _assert(menu._nav_btns.size() == 5 and menu._tab_pages.size() == 5 and main_node._title_cam != null,
+		"5-tab Artistic Settings menu or Title Diorama camera missing"):
 		return
 
 	# 10. Phase 5 checks: Heat-Shimmer shader, Momentum Meter, Cryo Freeze-Shatter, S/A/B/C Rank, Keybind Actions
@@ -430,7 +430,37 @@ func _run_checks(main_node: Node) -> void:
 		return
 	db_cruc.queue_free()
 
-	print("PHASE 2+3+4+5+6+7 VERIFICATION PASS | GLBs: 24 | Archetypes: 7 | Enemies: %d | NavPolys: %d | CrucibleNav: %d | AltFires: 7 | FoWCells: %d | Rank: %s | Keybinds: %d | BossVictory: OK" % [
+	# 12. Saves, Accessibility & Controls checks: SaveManager round-trip, Level Records, Subtitles, Crosshair, Gamepad bindings
+	var test_slot := "slot_verify_tmp"
+	if not _assert(SaveManager.save_slot(test_slot, player, 2), "SaveManager.save_slot failed"):
+		return
+	var loaded_save := SaveManager.load_slot(test_slot)
+	if not _assert(not loaded_save.is_empty() and int(loaded_save.get("floor_depth", -99)) == 2,
+		"SaveManager.load_slot round-trip failed"):
+		return
+	SaveManager.delete_slot(test_slot)
+	if not _assert(SaveManager.load_slot(test_slot).is_empty(), "SaveManager.delete_slot failed"):
+		return
+	MenuUI.subtitles_enabled = true
+	hud.show_subtitle("TEST", "Boss roar caption verified", 2.0)
+	if not _assert(hud._subtitle_panel != null and hud._subtitle_panel.visible and hud._subtitle_label.text.contains("TEST"),
+		"Accessibility subtitle caption display failed"):
+		return
+	MenuUI.crosshair_color_idx = 2
+	MenuUI.crosshair_scale = 1.4
+	if not _assert(MenuUI.get_crosshair_color().b > 0.9, "Crosshair color accessibility lookup failed"):
+		return
+	MenuUI.crosshair_color_idx = 0
+	MenuUI.crosshair_scale = 1.0
+	var has_gp_jump := false
+	for ev in InputMap.action_get_events("jump"):
+		if ev is InputEventJoypadButton and (ev as InputEventJoypadButton).button_index == JOY_BUTTON_A:
+			has_gp_jump = true
+			break
+	if not _assert(has_gp_jump, "Gamepad JOY_BUTTON_A binding missing from jump action"):
+		return
+
+	print("PHASE 2+3+4+5+6+7+SAVES/ACC/CTL VERIFICATION PASS | GLBs: 24 | Archetypes: 7 | Enemies: %d | NavPolys: %d | CrucibleNav: %d | AltFires: 7 | FoWCells: %d | Rank: %s | Keybinds: %d | Saves/Subtitles/Gamepad: OK" % [
 		encounter.total_enemies, nav_reg.navigation_mesh.get_polygon_count(), cnav.navigation_mesh.get_polygon_count(), hud.get_explored_cell_count(), rank_s, menu._rebind_buttons.size()
 	])
 	quit(0)

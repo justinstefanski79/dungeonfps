@@ -64,6 +64,13 @@ const WEAPON_MUZZLE_OFFSETS := [
 ]
 
 var _models: Array[Node3D] = []
+var _dual_left_models: Dictionary = {}
+var _dual_active: bool = false
+var _katana_active: bool = false
+var _mace_mesh_node: Node3D = null
+var _katana_mesh_node: Node3D = null
+var _recoil_left_t: float = 0.0
+var _muzzle_flash_left: Node3D
 var _vm_pivot: Node3D
 var _muzzle_flash: Node3D
 var _muzzle_flash_mat: StandardMaterial3D
@@ -72,6 +79,7 @@ var _smoke_tex: ImageTexture = null
 var _rev_cyl: Node3D = null
 var _rev_cyl_target_z: float = 0.0
 var _rev_anim_player: AnimationPlayer = null
+var _rev_left_anim_player: AnimationPlayer = null
 var _rev_reload_end_played: bool = false
 var _sg_skel: Skeleton3D = null
 var _sg_reloader_bone: int = -1
@@ -125,6 +133,21 @@ func _ready() -> void:
 			if i == PlayerExplorer.WeaponId.MACE:
 				# Shift mesh up so slot origin is at the lower hand grip/wrist (natural physical pivot)
 				inst.position = Vector3(0.0, 0.26, 0.0)
+				_mace_mesh_node = inst
+				# Also mount Crimson Katana inside Slot 0 (toggled via Right-Click!)
+				var kpath := "res://assets/models/weapons/weapon_katana.glb"
+				if ResourceLoader.exists(kpath):
+					var kscene := load(kpath) as PackedScene
+					if kscene:
+						var kinst := kscene.instantiate() as Node3D
+						_disable_shadows_recursive(kinst)
+						# Stand blade upright (+X -> +Y), orient red cutting edge downward/forward, pitch forward & pull handle closer so tip is clearly visible
+						kinst.rotation = Vector3(-0.58, 0.0, PI * 0.5)
+						kinst.scale = Vector3.ONE * 0.046
+						kinst.position = Vector3(-0.04, 0.16, 0.24)
+						kinst.visible = false
+						holder.add_child(kinst)
+						_katana_mesh_node = kinst
 			elif i == PlayerExplorer.WeaponId.REVOLVER:
 				# Big Iron .44 GLB skinned pose points along +Z with +Y up; yaw 180 deg to point -Z forward
 				inst.rotation = Vector3(0.0, PI, 0.0)
@@ -183,6 +206,34 @@ func _ready() -> void:
 		_models.append(holder)
 
 	_build_muzzle_flash()
+	# Build mirrored left-hand Akimbo models (Revolver & SMG) + left muzzle flash
+	for dw_id in [PlayerExplorer.WeaponId.REVOLVER, PlayerExplorer.WeaponId.MACHINEGUN]:
+		var lholder := Node3D.new()
+		lholder.name = "DualLeftSlot_%d" % dw_id
+		var lscene := load(WEAPON_PATHS[dw_id]) as PackedScene
+		if lscene:
+			var linst := lscene.instantiate() as Node3D
+			_disable_shadows_recursive(linst)
+			_apply_weapon_pbr_recursive(linst)
+			if dw_id == PlayerExplorer.WeaponId.REVOLVER:
+				linst.rotation = Vector3(0.0, PI, 0.0)
+				linst.scale = Vector3(-1.42, 1.42, 1.42)
+				linst.position = Vector3(0.0, 0.052, 0.0)
+				_rev_left_anim_player = _find_animation_player(linst)
+				if _rev_left_anim_player and _rev_left_anim_player.has_animation("Cocked"):
+					_rev_left_anim_player.play("Cocked")
+			elif dw_id == PlayerExplorer.WeaponId.MACHINEGUN:
+				linst.rotation = Vector3(0.0, PI, 0.0)
+				linst.scale = Vector3(-1.05, 1.05, 1.05)
+				linst.position = Vector3(0.0, -0.04, -0.04)
+			lholder.add_child(linst)
+		lholder.visible = false
+		_vm_pivot.add_child(lholder)
+		_dual_left_models[dw_id] = lholder
+	if _muzzle_flash != null:
+		_muzzle_flash_left = _muzzle_flash.duplicate() as Node3D
+		_muzzle_flash_left.visible = false
+		_vm_pivot.add_child(_muzzle_flash_left)
 
 	_muzzle_light = OmniLight3D.new()
 	_muzzle_light.position = Vector3(0.18, -0.14, -0.65)
@@ -471,14 +522,42 @@ func set_active_weapon(idx: int) -> void:
 	_active_idx = idx
 	for i in _models.size():
 		_models[i].visible = (i == _active_idx)
+	_sync_dual_visibility()
 	_equip_t = 1.0
 	_recoil_t = 0.0
+	_recoil_left_t = 0.0
 	_reload_timer = 0.0
 	_reload_dur = 0.0
 	_rev_reload_end_played = false
 	if _rev_anim_player and is_instance_valid(_rev_anim_player) and _rev_anim_player.has_animation("Cocked"):
 		_rev_anim_player.play("Cocked")
 	_reset_shotgun_bones()
+
+
+func set_dual_wield(enabled: bool) -> void:
+	_dual_active = enabled
+	_sync_dual_visibility()
+
+
+func set_katana_mode(enabled: bool) -> void:
+	var changed := (_katana_active != enabled)
+	_katana_active = enabled
+	if _mace_mesh_node and is_instance_valid(_mace_mesh_node):
+		_mace_mesh_node.visible = not enabled
+	if _katana_mesh_node and is_instance_valid(_katana_mesh_node):
+		_katana_mesh_node.visible = enabled
+	if changed and _active_idx == PlayerExplorer.WeaponId.MACE:
+		_equip_t = 0.82
+		_recoil_t = 0.0
+
+
+func _sync_dual_visibility() -> void:
+	for k in _dual_left_models:
+		var ln: Node3D = _dual_left_models[k]
+		if ln and is_instance_valid(ln):
+			ln.visible = _dual_active and (int(k) == _active_idx)
+	if _muzzle_flash_left and is_instance_valid(_muzzle_flash_left) and not _dual_active:
+		_muzzle_flash_left.visible = false
 
 
 func trigger_reload_anim(duration: float) -> void:
@@ -488,7 +567,10 @@ func trigger_reload_anim(duration: float) -> void:
 	if _active_idx == PlayerExplorer.WeaponId.REVOLVER and _rev_anim_player and is_instance_valid(_rev_anim_player):
 		if _rev_anim_player.has_animation("Reload Start"):
 			var anim_len: float = maxf(0.1, _rev_anim_player.get_animation("Reload Start").length)
-			_rev_anim_player.play("Reload Start", -1.0, anim_len / maxf(0.15, _reload_dur * 0.52))
+			var spd := anim_len / maxf(0.15, _reload_dur * 0.52)
+			_rev_anim_player.play("Reload Start", -1.0, spd)
+			if _dual_active and _rev_left_anim_player and is_instance_valid(_rev_left_anim_player) and _rev_left_anim_player.has_animation("Reload Start"):
+				_rev_left_anim_player.play("Reload Start", -1.0, spd)
 
 
 func cancel_reload_anim() -> void:
@@ -497,6 +579,8 @@ func cancel_reload_anim() -> void:
 	_rev_reload_end_played = false
 	if _rev_anim_player and is_instance_valid(_rev_anim_player) and _rev_anim_player.has_animation("Cocked"):
 		_rev_anim_player.play("Cocked")
+	if _rev_left_anim_player and is_instance_valid(_rev_left_anim_player) and _rev_left_anim_player.has_animation("Cocked"):
+		_rev_left_anim_player.play("Cocked")
 	_reset_shotgun_bones()
 
 
@@ -522,8 +606,14 @@ func add_sway(mouse_rel: Vector2) -> void:
 	_sway.y = clampf(_sway.y + mouse_rel.y * 0.00055, -0.045, 0.045)
 
 
-func trigger_fire_anim(weapon_idx: int, combo_idx: int = 0) -> void:
-	_recoil_t = 1.0
+func trigger_fire_anim(weapon_idx: int, combo_idx: int = 0, dual_both: bool = false, fire_side: int = 0) -> void:
+	var side := 2 if dual_both else fire_side
+	var fire_right := (side == 0 or side == 2)
+	var fire_left := (side == 1 or side == 2)
+	if fire_right:
+		_recoil_t = 1.0
+	if fire_left:
+		_recoil_left_t = 1.0 if side == 1 else 0.96
 	_parry_timer = 0.0
 	if weapon_idx == PlayerExplorer.WeaponId.MACE:
 		_mace_combo = combo_idx % 3
@@ -553,31 +643,51 @@ func trigger_fire_anim(weapon_idx: int, combo_idx: int = 0) -> void:
 			_muzzle_light.light_color = Color(1.0, 0.48, 0.10)
 			_muzzle_light.light_energy = 7.5
 			_muzzle_timer = 0.14
+	if _muzzle_light != null:
+		_muzzle_light.position.x = -0.18 if side == 1 else (0.0 if side == 2 else 0.18)
 	if weapon_idx == PlayerExplorer.WeaponId.REVOLVER:
-		_rev_cyl_target_z += TAU / 6.0
-		if _rev_anim_player and is_instance_valid(_rev_anim_player) and _rev_anim_player.has_animation("Firing"):
-			_rev_anim_player.stop()
-			_rev_anim_player.play("Firing", -1.0, 2.4)
+		if fire_right:
+			_rev_cyl_target_z += TAU / 6.0
+			if _rev_anim_player and is_instance_valid(_rev_anim_player) and _rev_anim_player.has_animation("Firing"):
+				_rev_anim_player.stop()
+				_rev_anim_player.play("Firing", -1.0, 2.4)
+		if fire_left and _rev_left_anim_player and is_instance_valid(_rev_left_anim_player) and _rev_left_anim_player.has_animation("Firing"):
+			_rev_left_anim_player.stop()
+			_rev_left_anim_player.play("Firing", -1.0, 2.4)
 	if _muzzle_flash != null and weapon_idx != PlayerExplorer.WeaponId.MACE:
-		if weapon_idx == PlayerExplorer.WeaponId.REVOLVER and weapon_idx < _models.size():
-			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.056, -0.52)
-		elif weapon_idx == PlayerExplorer.WeaponId.SHOTGUN and weapon_idx < _models.size():
-			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.045, -0.58)
-		elif weapon_idx == PlayerExplorer.WeaponId.MORTAR and weapon_idx < _models.size():
-			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.04, -0.62)
-		elif weapon_idx == PlayerExplorer.WeaponId.MACHINEGUN and weapon_idx < _models.size():
-			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.09, -0.46)
-		elif weapon_idx == PlayerExplorer.WeaponId.ASTRAL_STAFF and weapon_idx < _models.size():
-			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.26, -0.32)
-		else:
-			_muzzle_flash.position = WEAPON_MUZZLE_OFFSETS[clampi(weapon_idx, 0, WEAPON_MUZZLE_OFFSETS.size() - 1)]
-		_muzzle_flash.rotation.z = randf() * TAU
-		var fscale := 1.45 if (weapon_idx == PlayerExplorer.WeaponId.SHOTGUN or weapon_idx == PlayerExplorer.WeaponId.ASTRAL_STAFF) else (1.25 if weapon_idx == PlayerExplorer.WeaponId.MORTAR else 0.92)
-		_muzzle_flash.scale = Vector3.ONE * (fscale * randf_range(0.88, 1.15))
 		_muzzle_flash_mat.albedo_color = Color(_muzzle_light.light_color.r, _muzzle_light.light_color.g, _muzzle_light.light_color.b, 0.92)
-		_muzzle_flash.visible = true
-		if weapon_idx in [PlayerExplorer.WeaponId.REVOLVER, PlayerExplorer.WeaponId.SHOTGUN, PlayerExplorer.WeaponId.MORTAR, PlayerExplorer.WeaponId.MACHINEGUN]:
-			_spawn_barrel_smoke(_muzzle_flash.position)
+		if fire_right:
+			if weapon_idx == PlayerExplorer.WeaponId.REVOLVER and weapon_idx < _models.size():
+				_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.056, -0.52)
+			elif weapon_idx == PlayerExplorer.WeaponId.SHOTGUN and weapon_idx < _models.size():
+				_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.045, -0.58)
+			elif weapon_idx == PlayerExplorer.WeaponId.MORTAR and weapon_idx < _models.size():
+				_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.04, -0.62)
+			elif weapon_idx == PlayerExplorer.WeaponId.MACHINEGUN and weapon_idx < _models.size():
+				_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.09, -0.46)
+			elif weapon_idx == PlayerExplorer.WeaponId.ASTRAL_STAFF and weapon_idx < _models.size():
+				_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.26, -0.32)
+			else:
+				_muzzle_flash.position = WEAPON_MUZZLE_OFFSETS[clampi(weapon_idx, 0, WEAPON_MUZZLE_OFFSETS.size() - 1)]
+			_muzzle_flash.rotation.z = randf() * TAU
+			var fscale := 1.45 if (weapon_idx == PlayerExplorer.WeaponId.SHOTGUN or weapon_idx == PlayerExplorer.WeaponId.ASTRAL_STAFF) else (1.25 if weapon_idx == PlayerExplorer.WeaponId.MORTAR else 0.92)
+			_muzzle_flash.scale = Vector3.ONE * (fscale * randf_range(0.88, 1.15))
+			_muzzle_flash.visible = true
+			if weapon_idx in [PlayerExplorer.WeaponId.REVOLVER, PlayerExplorer.WeaponId.SHOTGUN, PlayerExplorer.WeaponId.MORTAR, PlayerExplorer.WeaponId.MACHINEGUN]:
+				_spawn_barrel_smoke(_muzzle_flash.position)
+		else:
+			_muzzle_flash.visible = false
+	if _muzzle_flash_left != null:
+		if fire_left and _dual_left_models.has(weapon_idx):
+			var lslot: Node3D = _dual_left_models[weapon_idx]
+			var l_off := Vector3(0.0, 0.056, -0.52) if weapon_idx == PlayerExplorer.WeaponId.REVOLVER else Vector3(0.0, 0.09, -0.46)
+			_muzzle_flash_left.position = lslot.position + l_off
+			_muzzle_flash_left.rotation.z = randf() * TAU
+			_muzzle_flash_left.scale = Vector3.ONE * (0.92 * randf_range(0.88, 1.15))
+			_muzzle_flash_left.visible = true
+			_spawn_barrel_smoke(_muzzle_flash_left.position)
+		else:
+			_muzzle_flash_left.visible = false
 
 
 func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprinting: bool = false, is_crouching: bool = false, is_sliding: bool = false, ads_blend: float = 0.0) -> void:
@@ -595,6 +705,7 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 	elif _active_idx == PlayerExplorer.WeaponId.ASTRAL_STAFF:
 		rec_decay = 2.4
 	_recoil_t = maxf(0.0, _recoil_t - delta * rec_decay)
+	_recoil_left_t = maxf(0.0, _recoil_left_t - delta * rec_decay)
 
 	if _reload_timer > 0.0:
 		_reload_timer = maxf(0.0, _reload_timer - delta)
@@ -603,7 +714,10 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 			if rprog >= 0.55 and _rev_anim_player and is_instance_valid(_rev_anim_player) and _rev_anim_player.has_animation("Reload End"):
 				_rev_reload_end_played = true
 				var end_len: float = maxf(0.1, _rev_anim_player.get_animation("Reload End").length)
-				_rev_anim_player.play("Reload End", -1.0, end_len / maxf(0.15, _reload_dur * 0.44))
+				var end_spd := end_len / maxf(0.15, _reload_dur * 0.44)
+				_rev_anim_player.play("Reload End", -1.0, end_spd)
+				if _dual_active and _rev_left_anim_player and is_instance_valid(_rev_left_anim_player) and _rev_left_anim_player.has_animation("Reload End"):
+					_rev_left_anim_player.play("Reload End", -1.0, end_spd)
 	if _parry_timer > 0.0:
 		_parry_timer = maxf(0.0, _parry_timer - delta)
 
@@ -665,6 +779,8 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 			_muzzle_light.light_energy = 0.0
 			if _muzzle_flash != null:
 				_muzzle_flash.visible = false
+			if _muzzle_flash_left != null:
+				_muzzle_flash_left.visible = false
 
 	# Update curling barrel smoke wisps
 	var wi := _smoke_wisps.size() - 1
@@ -826,6 +942,29 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 	var sway_rot_scale := 0.55 if _active_idx == PlayerExplorer.WeaponId.MACE else 1.0
 	slot.position = base_p + Vector3(_sway.x * ads_damp + bob_x, _sway.y * ads_damp + bob_y - equip_drop, 0.0) + rec_p * rec_scale + rel_p + parry_p + stance_p * stance_scale
 	slot.rotation = base_r + Vector3(-equip_drop * 1.1, _sway.x * 1.4 * ads_damp * sway_rot_scale, -_sway.x * 1.2 * ads_damp * sway_rot_scale) + rec_r * rec_scale + rel_r + parry_r + stance_r * stance_scale
+
+	# Update mirrored left-hand Akimbo weapon when dual-wielding Revolver or SMG!
+	if _dual_active and _dual_left_models.has(_active_idx):
+		var lslot: Node3D = _dual_left_models[_active_idx]
+		if lslot and is_instance_valid(lslot) and lslot.visible:
+			var lbase_p := Vector3(-base_p.x, base_p.y, base_p.z)
+			var lbase_r := Vector3(base_r.x, -base_r.y, -base_r.z)
+			var lrec_p := Vector3.ZERO
+			var lrec_r := Vector3.ZERO
+			if _recoil_left_t > 0.0:
+				var ls := sin(_recoil_left_t * PI)
+				if _active_idx == PlayerExplorer.WeaponId.REVOLVER:
+					lrec_p = Vector3(0.0, 0.032 * ls, 0.085 * ls)
+					lrec_r = Vector3(0.42 * ls, 0.0, 0.08 * ls)
+				elif _active_idx == PlayerExplorer.WeaponId.MACHINEGUN:
+					lrec_p = Vector3(randf_range(-0.008, 0.008) * ls, 0.010 * ls, 0.055 * ls)
+					lrec_r = Vector3(0.075 * ls, randf_range(-0.018, 0.018) * ls, 0.0)
+			var lrel_p := Vector3(-rel_p.x, rel_p.y, rel_p.z)
+			var lrel_r := Vector3(rel_r.x, -rel_r.y, -rel_r.z)
+			var lstance_p := Vector3(-stance_p.x, stance_p.y, stance_p.z)
+			var lstance_r := Vector3(stance_r.x, -stance_r.y, -stance_r.z)
+			lslot.position = lbase_p + Vector3(_sway.x - bob_x, _sway.y + bob_y - equip_drop, 0.0) + lrec_p + lrel_p + lstance_p
+			lslot.rotation = lbase_r + Vector3(-equip_drop * 1.1, _sway.x * 1.4, -_sway.x * 1.2) + lrec_r + lrel_r + lstance_r
 
 
 func get_muzzle_world_pos() -> Vector3:

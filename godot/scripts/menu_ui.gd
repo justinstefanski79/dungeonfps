@@ -9,6 +9,8 @@ signal custom_level_selected(filename: String)
 signal editor_requested()
 signal crucible_requested()
 signal settings_changed()
+signal save_slot_requested(slot_id: String)
+signal load_slot_requested(slot_id: String)
 
 const MIN_LEVEL := -4
 const MAX_LEVELS := 5
@@ -32,7 +34,35 @@ static var window_mode: int = 0 # 0=Windowed, 1=Borderless, 2=Fullscreen
 static var vsync_enabled: bool = true
 static var msaa_mode: int = 1 # 0=Off, 1=2x, 2=4x
 static var invert_y: bool = false
+static var toggle_sprint: bool = false
+static var toggle_crouch: bool = false
+static var gamepad_sens: float = 2.6
+static var gamepad_deadzone: float = 0.16
+static var crosshair_color_idx: int = 0
+static var crosshair_scale: float = 1.0
+static var subtitles_enabled: bool = true
+static var mute_on_focus_loss: bool = true
 static var speedrun_timer_enabled: bool = false
+
+const CROSSHAIR_COLOR_NAMES := ["Warm Ivory", "Neon Green", "Cyan", "Crimson", "High-Vis Yellow", "Pure White"]
+const CROSSHAIR_COLORS := [
+	Color(0.96, 0.91, 0.78, 0.90),
+	Color(0.24, 1.0, 0.42, 0.94),
+	Color(0.26, 0.94, 1.0, 0.94),
+	Color(1.0, 0.24, 0.24, 0.94),
+	Color(1.0, 0.92, 0.18, 0.94),
+	Color(1.0, 1.0, 1.0, 0.95),
+]
+
+const GAMEPAD_BUTTON_BINDS := [
+	["jump", JOY_BUTTON_A],
+	["crouch", JOY_BUTTON_B],
+	["reload", JOY_BUTTON_X],
+	["interact", JOY_BUTTON_Y],
+	["sprint", JOY_BUTTON_LEFT_STICK],
+	["dash", JOY_BUTTON_LEFT_SHOULDER],
+	["lantern", JOY_BUTTON_DPAD_UP],
+]
 static var campaign_elapsed: float = 0.0
 static var campaign_kills: int = 0
 static var campaign_total_enemies: int = 0
@@ -81,6 +111,10 @@ static func apply_audio_volumes() -> void:
 			AudioServer.set_bus_volume_db(bidx, linear_to_db(maxf(0.0001, float(pair[1]))))
 
 
+static func get_crosshair_color() -> Color:
+	return CROSSHAIR_COLORS[clampi(crosshair_color_idx, 0, CROSSHAIR_COLORS.size() - 1)]
+
+
 static func ensure_rebindable_actions() -> void:
 	for entry in REBIND_ACTIONS:
 		var act: String = String(entry[0])
@@ -91,6 +125,24 @@ static func ensure_rebindable_actions() -> void:
 			ev.keycode = def_key as Key
 			ev.physical_keycode = def_key as Key
 			InputMap.action_add_event(act, ev)
+	ensure_gamepad_bindings()
+
+
+static func ensure_gamepad_bindings() -> void:
+	for pair in GAMEPAD_BUTTON_BINDS:
+		var act: String = String(pair[0])
+		var btn: JoyButton = pair[1] as JoyButton
+		if not InputMap.has_action(act):
+			InputMap.add_action(act)
+		var has_btn := false
+		for ev in InputMap.action_get_events(act):
+			if ev is InputEventJoypadButton and (ev as InputEventJoypadButton).button_index == btn:
+				has_btn = true
+				break
+		if not has_btn:
+			var jev := InputEventJoypadButton.new()
+			jev.button_index = btn
+			InputMap.action_add_event(act, jev)
 
 
 static func apply_keybinds() -> void:
@@ -99,11 +151,33 @@ static func apply_keybinds() -> void:
 		var kc: int = int(custom_keybinds[act])
 		if kc <= 0 or not InputMap.has_action(String(act)):
 			continue
-		InputMap.action_erase_events(String(act))
+		var act_s := String(act)
+		for ev in InputMap.action_get_events(act_s):
+			if ev is InputEventKey:
+				InputMap.action_erase_event(act_s, ev)
 		var ev := InputEventKey.new()
 		ev.keycode = kc as Key
 		ev.physical_keycode = kc as Key
-		InputMap.action_add_event(String(act), ev)
+		InputMap.action_add_event(act_s, ev)
+	ensure_gamepad_bindings()
+
+
+static func reset_default_keybinds() -> void:
+	custom_keybinds.clear()
+	for entry in REBIND_ACTIONS:
+		var act := String(entry[0])
+		var def_key := int(entry[2])
+		if not InputMap.has_action(act):
+			InputMap.add_action(act)
+		for ev in InputMap.action_get_events(act):
+			if ev is InputEventKey:
+				InputMap.action_erase_event(act, ev)
+		var kev := InputEventKey.new()
+		kev.keycode = def_key as Key
+		kev.physical_keycode = def_key as Key
+		InputMap.action_add_event(act, kev)
+	ensure_gamepad_bindings()
+	save_settings()
 
 
 static func get_action_key_label(act: String) -> String:
@@ -163,6 +237,10 @@ static func load_settings() -> void:
 	difficulty = clampi(int(cfg.get_value("gameplay", "difficulty", difficulty)), 0, DIFF_NAMES.size() - 1)
 	mouse_sens = clampf(float(cfg.get_value("controls", "mouse_sens", mouse_sens)), 0.0008, 0.0050)
 	invert_y = bool(cfg.get_value("controls", "invert_y", invert_y))
+	toggle_sprint = bool(cfg.get_value("controls", "toggle_sprint", toggle_sprint))
+	toggle_crouch = bool(cfg.get_value("controls", "toggle_crouch", toggle_crouch))
+	gamepad_sens = clampf(float(cfg.get_value("controls", "gamepad_sens", gamepad_sens)), 1.0, 5.5)
+	gamepad_deadzone = clampf(float(cfg.get_value("controls", "gamepad_deadzone", gamepad_deadzone)), 0.05, 0.35)
 	fov_deg = clampf(float(cfg.get_value("video", "fov_deg", fov_deg)), 60.0, 100.0)
 	sdfgi_enabled = bool(cfg.get_value("video", "sdfgi_enabled", sdfgi_enabled))
 	ssr_enabled = bool(cfg.get_value("video", "ssr_enabled", ssr_enabled))
@@ -171,12 +249,16 @@ static func load_settings() -> void:
 	window_mode = clampi(int(cfg.get_value("video", "window_mode", window_mode)), 0, 2)
 	vsync_enabled = bool(cfg.get_value("video", "vsync_enabled", vsync_enabled))
 	msaa_mode = clampi(int(cfg.get_value("video", "msaa_mode", msaa_mode)), 0, 2)
+	crosshair_color_idx = clampi(int(cfg.get_value("accessibility", "crosshair_color_idx", crosshair_color_idx)), 0, CROSSHAIR_COLORS.size() - 1)
+	crosshair_scale = clampf(float(cfg.get_value("accessibility", "crosshair_scale", crosshair_scale)), 0.7, 1.8)
+	subtitles_enabled = bool(cfg.get_value("accessibility", "subtitles_enabled", subtitles_enabled))
 	speedrun_timer_enabled = bool(cfg.get_value("gameplay", "speedrun_timer", speedrun_timer_enabled))
 	crucible_best_wave = maxi(0, int(cfg.get_value("gameplay", "crucible_best_wave", crucible_best_wave)))
 	master_vol = clampf(float(cfg.get_value("audio", "master_vol", master_vol)), 0.0, 1.0)
 	sfx_vol = clampf(float(cfg.get_value("audio", "sfx_vol", sfx_vol)), 0.0, 1.0)
 	music_vol = clampf(float(cfg.get_value("audio", "music_vol", music_vol)), 0.0, 1.0)
 	ambient_vol = clampf(float(cfg.get_value("audio", "ambient_vol", ambient_vol)), 0.0, 1.0)
+	mute_on_focus_loss = bool(cfg.get_value("audio", "mute_on_focus_loss", mute_on_focus_loss))
 	for entry in REBIND_ACTIONS:
 		var act := String(entry[0])
 		if cfg.has_section_key("keybinds", act):
@@ -190,6 +272,10 @@ static func save_settings() -> void:
 	cfg.set_value("gameplay", "difficulty", difficulty)
 	cfg.set_value("controls", "mouse_sens", mouse_sens)
 	cfg.set_value("controls", "invert_y", invert_y)
+	cfg.set_value("controls", "toggle_sprint", toggle_sprint)
+	cfg.set_value("controls", "toggle_crouch", toggle_crouch)
+	cfg.set_value("controls", "gamepad_sens", gamepad_sens)
+	cfg.set_value("controls", "gamepad_deadzone", gamepad_deadzone)
 	cfg.set_value("video", "fov_deg", fov_deg)
 	cfg.set_value("video", "sdfgi_enabled", sdfgi_enabled)
 	cfg.set_value("video", "ssr_enabled", ssr_enabled)
@@ -198,12 +284,16 @@ static func save_settings() -> void:
 	cfg.set_value("video", "window_mode", window_mode)
 	cfg.set_value("video", "vsync_enabled", vsync_enabled)
 	cfg.set_value("video", "msaa_mode", msaa_mode)
+	cfg.set_value("accessibility", "crosshair_color_idx", crosshair_color_idx)
+	cfg.set_value("accessibility", "crosshair_scale", crosshair_scale)
+	cfg.set_value("accessibility", "subtitles_enabled", subtitles_enabled)
 	cfg.set_value("gameplay", "speedrun_timer", speedrun_timer_enabled)
 	cfg.set_value("gameplay", "crucible_best_wave", crucible_best_wave)
 	cfg.set_value("audio", "master_vol", master_vol)
 	cfg.set_value("audio", "sfx_vol", sfx_vol)
 	cfg.set_value("audio", "music_vol", music_vol)
 	cfg.set_value("audio", "ambient_vol", ambient_vol)
+	cfg.set_value("audio", "mute_on_focus_loss", mute_on_focus_loss)
 	for act in custom_keybinds.keys():
 		cfg.set_value("keybinds", String(act), int(custom_keybinds[act]))
 	cfg.save(SETTINGS_PATH)
@@ -334,6 +424,8 @@ var _custom_btn: OptionButton
 var _is_title_mode: bool = true
 var _rebinding_action: String = ""
 var _rebind_buttons: Dictionary = {}
+var _save_slot_rows: Dictionary = {}
+var _records_summary_lbl: Label
 
 
 func _ready() -> void:
@@ -656,7 +748,7 @@ void fragment() {
 	root_vb.add_child(nav_row)
 	_nav_btns.clear()
 	_tab_pages.clear()
-	var nav_names := ["CAMPAIGN", "VIDEO", "AUDIO", "CONTROLS"]
+	var nav_names := ["CAMPAIGN", "SAVES", "VIDEO", "AUDIO", "CONTROLS"]
 	for ni in nav_names.size():
 		var nb := Button.new()
 		nb.text = nav_names[ni]
@@ -668,7 +760,7 @@ void fragment() {
 		_nav_btns.append(nb)
 
 	var page_holder := PanelContainer.new()
-	page_holder.custom_minimum_size = Vector2(496, 358)
+	page_holder.custom_minimum_size = Vector2(496, 372)
 	var ph_sb := StyleBoxFlat.new()
 	ph_sb.bg_color = Color(0.025, 0.022, 0.036, 0.62)
 	ph_sb.border_color = Color(0.52, 0.38, 0.20, 0.55)
@@ -802,15 +894,116 @@ void fragment() {
 	_btn_quit.pressed.connect(func(): get_tree().quit())
 	vbox.add_child(_btn_quit)
 
-	# === TAB 2: VIDEO & RAY TECH ===
+	# === TAB 2: SAVES & RECORDS ===
+	var tab_sav := MarginContainer.new()
+	tab_sav.name = "Saves"
+	page_holder.add_child(tab_sav)
+	_tab_pages.append(tab_sav)
+
+	var s_box := VBoxContainer.new()
+	s_box.add_theme_constant_override("separation", 8)
+	tab_sav.add_child(s_box)
+
+	var s_hint := Label.new()
+	s_hint.text = "F6: Quick Save (Slot 1)  ·  F9: Quick Load Latest  ·  Auto-Save on Level Clear"
+	s_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	s_hint.add_theme_font_size_override("font_size", 12)
+	s_hint.add_theme_color_override("font_color", Color(0.86, 0.72, 0.44))
+	s_box.add_child(s_hint)
+
+	_save_slot_rows.clear()
+	var slot_labels := {
+		"autosave": "AUTOSAVE",
+		"slot_1": "SLOT 1",
+		"slot_2": "SLOT 2",
+		"slot_3": "SLOT 3",
+	}
+	for sid in SaveManager.SLOT_IDS:
+		var card := PanelContainer.new()
+		var csb := _make_chiseled_box(Color(0.06, 0.052, 0.075, 0.90), Color(0.46, 0.35, 0.20, 0.78), 1, 1, 10, 6)
+		card.add_theme_stylebox_override("panel", csb)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		card.add_child(row)
+
+		var info_vb := VBoxContainer.new()
+		info_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info_vb.add_theme_constant_override("separation", 2)
+		var title_l := Label.new()
+		title_l.text = String(slot_labels[sid])
+		title_l.add_theme_font_size_override("font_size", 14)
+		title_l.add_theme_color_override("font_color", Color(1.0, 0.84, 0.40) if sid == "autosave" else Color(0.94, 0.88, 0.76))
+		info_vb.add_child(title_l)
+		var meta_l := Label.new()
+		meta_l.text = "— Empty Slot —"
+		meta_l.add_theme_font_size_override("font_size", 12)
+		meta_l.add_theme_color_override("font_color", Color(0.72, 0.68, 0.62))
+		info_vb.add_child(meta_l)
+		row.add_child(info_vb)
+
+		var btn_save: Button = null
+		if sid != "autosave":
+			btn_save = Button.new()
+			btn_save.text = "SAVE"
+			btn_save.custom_minimum_size = Vector2(56, 28)
+			var cap_save_id: String = sid
+			btn_save.pressed.connect(func():
+				emit_signal("save_slot_requested", cap_save_id)
+			)
+			row.add_child(btn_save)
+
+		var btn_load := Button.new()
+		btn_load.text = "LOAD"
+		btn_load.custom_minimum_size = Vector2(58, 28)
+		var cap_load_id: String = sid
+		btn_load.pressed.connect(func():
+			close_menu()
+			emit_signal("load_slot_requested", cap_load_id)
+		)
+		row.add_child(btn_load)
+
+		var btn_del := Button.new()
+		btn_del.text = "DEL"
+		btn_del.custom_minimum_size = Vector2(46, 28)
+		btn_del.add_theme_color_override("font_color", Color(1.0, 0.56, 0.46))
+		var cap_del_id: String = sid
+		btn_del.pressed.connect(func():
+			SaveManager.delete_slot(cap_del_id)
+			refresh_save_slots()
+		)
+		row.add_child(btn_del)
+
+		s_box.add_child(card)
+		_save_slot_rows[sid] = {
+			"meta": meta_l,
+			"save": btn_save,
+			"load": btn_load,
+			"del": btn_del,
+		}
+
+	s_box.add_child(HSeparator.new())
+	_records_summary_lbl = Label.new()
+	_records_summary_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_records_summary_lbl.add_theme_font_size_override("font_size", 13)
+	_records_summary_lbl.add_theme_color_override("font_color", Color(0.92, 0.78, 0.46))
+	s_box.add_child(_records_summary_lbl)
+	refresh_save_slots()
+
+	# === TAB 3: VIDEO & ACCESSIBILITY ===
 	var tab_vid := MarginContainer.new()
 	tab_vid.name = "Video"
 	page_holder.add_child(tab_vid)
 	_tab_pages.append(tab_vid)
 
+	var v_scroll := ScrollContainer.new()
+	v_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tab_vid.add_child(v_scroll)
+
 	var v_box := VBoxContainer.new()
-	v_box.add_theme_constant_override("separation", 12)
-	tab_vid.add_child(v_box)
+	v_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v_box.add_theme_constant_override("separation", 9)
+	v_scroll.add_child(v_box)
 
 	_fov_slider = _add_slider_row(v_box, "Field of View (FOV)", 60.0, 100.0, 1.0, fov_deg,
 		func(v: float) -> String: return "%d°" % int(v),
@@ -913,7 +1106,47 @@ void fragment() {
 	disp_row.add_child(vsync_chk)
 	v_box.add_child(disp_row)
 
-	# === TAB 3: AUDIO ===
+	v_box.add_child(HSeparator.new())
+	var acc_hdr := Label.new()
+	acc_hdr.text = "ACCESSIBILITY & RETICLE"
+	acc_hdr.add_theme_font_size_override("font_size", 13)
+	acc_hdr.add_theme_color_override("font_color", Color(0.95, 0.78, 0.38))
+	v_box.add_child(acc_hdr)
+
+	var ch_row := HBoxContainer.new()
+	ch_row.add_theme_constant_override("separation", 10)
+	var ch_lbl := Label.new()
+	ch_lbl.text = "Crosshair Color:"
+	ch_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ch_row.add_child(ch_lbl)
+	var ch_btn := OptionButton.new()
+	for cn in CROSSHAIR_COLOR_NAMES:
+		ch_btn.add_item(cn)
+	ch_btn.selected = crosshair_color_idx
+	ch_btn.item_selected.connect(func(idx: int):
+		crosshair_color_idx = idx
+		save_settings()
+	)
+	ch_row.add_child(ch_btn)
+	v_box.add_child(ch_row)
+
+	_add_slider_row(v_box, "Crosshair Size", 0.7, 1.8, 0.1, crosshair_scale,
+		func(v: float) -> String: return "%d%%" % int(roundf(v * 100.0)),
+		func(v: float) -> void:
+			crosshair_scale = v
+			save_settings()
+	)
+
+	var sub_chk := CheckButton.new()
+	sub_chk.text = "Subtitles & Boss / Audio Cue Captions"
+	sub_chk.button_pressed = subtitles_enabled
+	sub_chk.toggled.connect(func(on: bool):
+		subtitles_enabled = on
+		save_settings()
+	)
+	v_box.add_child(sub_chk)
+
+	# === TAB 4: AUDIO ===
 	var tab_aud := MarginContainer.new()
 	tab_aud.name = "Audio"
 	page_holder.add_child(tab_aud)
@@ -953,15 +1186,31 @@ void fragment() {
 			emit_signal("settings_changed")
 	)
 
-	# === TAB 4: CONTROLS ===
+	a_box.add_child(HSeparator.new())
+	var mof_chk := CheckButton.new()
+	mof_chk.text = "Mute Audio When Window Loses Focus"
+	mof_chk.button_pressed = mute_on_focus_loss
+	mof_chk.toggled.connect(func(on: bool):
+		mute_on_focus_loss = on
+		save_settings()
+	)
+	a_box.add_child(mof_chk)
+
+	# === TAB 5: CONTROLS & GAMEPAD ===
 	var tab_ctl := MarginContainer.new()
 	tab_ctl.name = "Controls"
 	page_holder.add_child(tab_ctl)
 	_tab_pages.append(tab_ctl)
 
+	var c_scroll := ScrollContainer.new()
+	c_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	c_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tab_ctl.add_child(c_scroll)
+
 	var c_box := VBoxContainer.new()
-	c_box.add_theme_constant_override("separation", 10)
-	tab_ctl.add_child(c_box)
+	c_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	c_box.add_theme_constant_override("separation", 8)
+	c_scroll.add_child(c_box)
 
 	_sens_slider = _add_slider_row(c_box, "Mouse Sensitivity", 0.0008, 0.0050, 0.0002, mouse_sens,
 		func(v: float) -> String: return "%.1f" % (v * 1000.0),
@@ -971,23 +1220,79 @@ void fragment() {
 			emit_signal("settings_changed")
 	)
 
+	var tog_row := HBoxContainer.new()
+	tog_row.add_theme_constant_override("separation", 10)
 	var inv_chk := CheckButton.new()
-	inv_chk.text = "Invert Mouse Y-Axis"
+	inv_chk.text = "Invert Y"
 	inv_chk.button_pressed = invert_y
 	inv_chk.toggled.connect(func(on: bool):
 		invert_y = on
 		save_settings()
 	)
-	c_box.add_child(inv_chk)
+	tog_row.add_child(inv_chk)
+
+	var ts_chk := CheckButton.new()
+	ts_chk.text = "Toggle Sprint"
+	ts_chk.button_pressed = toggle_sprint
+	ts_chk.toggled.connect(func(on: bool):
+		toggle_sprint = on
+		save_settings()
+	)
+	tog_row.add_child(ts_chk)
+
+	var tc_chk := CheckButton.new()
+	tc_chk.text = "Toggle Crouch"
+	tc_chk.button_pressed = toggle_crouch
+	tc_chk.toggled.connect(func(on: bool):
+		toggle_crouch = on
+		save_settings()
+	)
+	tog_row.add_child(tc_chk)
+	c_box.add_child(tog_row)
+
+	_add_slider_row(c_box, "Gamepad Look Sensitivity", 1.0, 5.5, 0.1, gamepad_sens,
+		func(v: float) -> String: return "%.1f" % v,
+		func(v: float) -> void:
+			gamepad_sens = v
+			save_settings()
+	)
+	_add_slider_row(c_box, "Gamepad Stick Deadzone", 0.05, 0.35, 0.01, gamepad_deadzone,
+		func(v: float) -> String: return "%d%%" % int(roundf(v * 100.0)),
+		func(v: float) -> void:
+			gamepad_deadzone = v
+			save_settings()
+	)
+
+	var gp_hint := Label.new()
+	gp_hint.text = "Gamepad: LS Move · RS Look · RT Fire · LT ADS/Alt · A Jump · B Crouch · X Reload · Y Interact · LB Dash · RB/D-Pad Weapon · Start Pause"
+	gp_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	gp_hint.add_theme_font_size_override("font_size", 11)
+	gp_hint.add_theme_color_override("font_color", Color(0.76, 0.72, 0.64))
+	c_box.add_child(gp_hint)
 
 	c_box.add_child(HSeparator.new())
-	var kb_scroll := ScrollContainer.new()
-	kb_scroll.custom_minimum_size = Vector2(0, 178)
-	c_box.add_child(kb_scroll)
+	var kb_hdr_row := HBoxContainer.new()
+	var kb_hdr := Label.new()
+	kb_hdr.text = "KEYBOARD BINDINGS"
+	kb_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	kb_hdr.add_theme_font_size_override("font_size", 13)
+	kb_hdr.add_theme_color_override("font_color", Color(0.95, 0.78, 0.38))
+	kb_hdr_row.add_child(kb_hdr)
+	var btn_reset_kb := Button.new()
+	btn_reset_kb.text = "Reset Defaults"
+	btn_reset_kb.custom_minimum_size = Vector2(118, 24)
+	btn_reset_kb.pressed.connect(func():
+		reset_default_keybinds()
+		for act_k in _rebind_buttons.keys():
+			(_rebind_buttons[act_k] as Button).text = get_action_key_label(String(act_k))
+	)
+	kb_hdr_row.add_child(btn_reset_kb)
+	c_box.add_child(kb_hdr_row)
+
 	var kb_vb := VBoxContainer.new()
 	kb_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	kb_vb.add_theme_constant_override("separation", 5)
-	kb_scroll.add_child(kb_vb)
+	c_box.add_child(kb_vb)
 	_rebind_buttons.clear()
 	for entry in REBIND_ACTIONS:
 		var act := String(entry[0])
@@ -1008,6 +1313,64 @@ void fragment() {
 		_rebind_buttons[act] = btn
 
 	_select_tab(0)
+
+
+func refresh_save_slots() -> void:
+	var can_save := (not _is_title_mode) and (not crucible_mode) and custom_level_data.is_empty()
+	for sid in SaveManager.SLOT_IDS:
+		if not _save_slot_rows.has(sid):
+			continue
+		var entry: Dictionary = _save_slot_rows[sid]
+		var sum := SaveManager.get_slot_summary(sid)
+		var meta_l: Label = entry.meta
+		var btn_save: Button = entry.save
+		var btn_load: Button = entry.load
+		var btn_del: Button = entry.del
+		if bool(sum.get("exists", false)):
+			meta_l.text = "%s: %s  ·  %s  ·  HP %d / AR %d  ·  %s" % [
+				String(sum.level_code), String(sum.level_title), String(sum.difficulty),
+				int(sum.health), int(sum.armor), String(sum.timestamp)
+			]
+			meta_l.add_theme_color_override("font_color", Color(0.86, 0.84, 0.78))
+			btn_load.disabled = false
+			btn_del.disabled = false
+		else:
+			meta_l.text = "— Empty Slot —"
+			meta_l.add_theme_color_override("font_color", Color(0.58, 0.54, 0.50))
+			btn_load.disabled = true
+			btn_del.disabled = true
+		if btn_save:
+			btn_save.disabled = not can_save
+
+	var recs := SaveManager.load_records()
+	var cleared := 0
+	var s_ranks := 0
+	for lvl in range(MIN_LEVEL, MAX_LEVELS + 1):
+		var r: Dictionary = recs.get(str(lvl), {}) if (recs.get(str(lvl)) is Dictionary) else {}
+		if not r.is_empty():
+			cleared += 1
+			if String(r.get("best_rank", "")) == "S":
+				s_ranks += 1
+	if _records_summary_lbl:
+		_records_summary_lbl.text = "Campaign Records: %d / 10 Levels Cleared  ·  S-Ranks: %d" % [cleared, s_ranks]
+	_refresh_level_records()
+
+
+func _refresh_level_records() -> void:
+	if _lvl_btn == null:
+		return
+	var recs := SaveManager.load_records()
+	for idx in range(0, MAX_LEVELS - MIN_LEVEL + 1):
+		var lvl := MIN_LEVEL + idx
+		var meta := DungeonBuilder.get_level_meta(lvl)
+		var base_txt := "%s: %s" % [String(meta.code), String(meta.title)]
+		var r: Dictionary = recs.get(str(lvl), {}) if (recs.get(str(lvl)) is Dictionary) else {}
+		if not r.is_empty():
+			var rk := String(r.get("best_rank", ""))
+			var bt := SaveManager.format_time(float(r.get("best_time", 0.0)))
+			_lvl_btn.set_item_text(idx, "%s  [%s · %s]" % [base_txt, rk, bt])
+		else:
+			_lvl_btn.set_item_text(idx, base_txt)
 
 
 func _refresh_custom_levels() -> void:
@@ -1033,6 +1396,7 @@ func open_title() -> void:
 		_scrim.color = Color(0.02, 0.015, 0.03, 0.24)
 	_select_tab(0)
 	_refresh_custom_levels()
+	refresh_save_slots()
 	_btn_editor.text = "RETURN TO LEVEL EDITOR (F5)" if return_to_editor else "3D LEVEL EDITOR"
 	var meta := DungeonBuilder.get_level_meta(floor_depth)
 	_title_lbl.text = "CRYPTS OF ASH & IRON"
@@ -1063,6 +1427,7 @@ func open_pause() -> void:
 		_scrim.color = Color(0.03, 0.02, 0.04, 0.74)
 	_select_tab(0)
 	_refresh_custom_levels()
+	refresh_save_slots()
 	_btn_editor.text = "RETURN TO LEVEL EDITOR (F5)" if return_to_editor else "3D LEVEL EDITOR"
 	var meta := DungeonBuilder.get_level_meta(floor_depth)
 	_title_lbl.text = "PAUSED"

@@ -86,7 +86,7 @@ const SPECS := [
 		"style": "bsp",
 		"size": "large",
 		"seed": 4044,
-		"boss": {"arch": EnemyBase.Archetype.ASHEN_ACOLYTE, "name": "The Bone Archon", "hp_mult": 2.1, "role": "archon"},
+		"boss": {"arch": EnemyBase.Archetype.ASHEN_ACOLYTE, "name": "Ophanim, the All-Seeing", "hp_mult": 2.1, "role": "archon"},
 		"unlock_wpn": PlayerExplorer.WeaponId.MACHINEGUN,
 		"secret_wpn": PlayerExplorer.WeaponId.ASTRAL_STAFF,
 		"wall_mat": DungeonBuilder.MatId.STONE_BRICK,

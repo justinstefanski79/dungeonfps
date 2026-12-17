@@ -154,8 +154,11 @@ var _gate_beacon_light: OmniLight3D = null
 var _power_switch_node: Node3D = null
 var _exit_switch_node: Node3D = null
 var _exit_beacon_light: OmniLight3D = null
+var _sign_fonts: Dictionary = {}
+var _sign_plate_mats: Dictionary = {}
 var _power_floodlights: Array = []
 var _powered_door_cells: Dictionary = {}
+var sleeper_corpse_candidates: Array[Dictionary] = []
 
 var enemy_spawns: Array = []
 var pickup_spawns: Array = []
@@ -178,6 +181,8 @@ var custom_exit_mode: String = "exit_switch"
 var custom_lights: Array = []
 var custom_props: Array = []
 var custom_doors: Array = []
+var crucible_switches: Array = []
+var crucible_powerup_spawns: Array = []
 var _open_door_cells: Dictionary = {}
 var _reach_cache_key: String = ""
 var _reach_cache_cells: Dictionary = {}
@@ -197,6 +202,13 @@ var _flicker_lights: Array[Dictionary] = []
 
 var _materials: Dictionary = {}
 var _models: Dictionary = {}
+var _skel_scene: PackedScene = null
+var _bip01_skel_scene: PackedScene = null
+var _bip01_bone_mat: ShaderMaterial = null
+var _skel_bone_meshes: Dictionary = {}
+var _skel_pbr_mats: Dictionary = {}
+var _skel_sword_scene: PackedScene = null
+var _skel_shield_scene: PackedScene = null
 var _torch_count: int = 0
 var _prop_count: int = 0
 var _env_decal_count: int = 0
@@ -464,8 +476,14 @@ func get_interact_prompt(pos: Vector3, forward: Vector3, has_key: bool = false) 
 
 	if not power_restored and power_switch_pos != Vector3.ZERO and is_facing.call(power_switch_pos, 4.0):
 		return "[E] RESTORE AUXILIARY POWER"
+	for sw in crucible_switches:
+		if not bool(sw.activated) and is_facing.call(sw.pos, 3.8):
+			return "[E] FLIP %s" % String(sw.label)
 	for d in custom_doors:
 		if not bool(d.is_open) and is_facing.call(d.pos, 3.6):
+			var lock_sw := String(d.get("locked_by_switch", ""))
+			if not lock_sw.is_empty():
+				return "[SEALED] %s" % String(d.get("locked_hint", "FIND OVERRIDE SWITCH"))
 			if bool(d.get("requires_power", false)) and not power_restored:
 				return "[UNPOWERED] RESTORE GENERATOR BREAKER IN WEST YARD"
 			return "[E] OPEN BLAST DOOR" if is_facility_theme() else "[E] OPEN IRON DOOR"
@@ -614,6 +632,14 @@ func _init_materials_and_models() -> void:
 		"industrial_switch", "concrete_barrier", "crypt_chest", "dungeon_candle", "bulkhead_lamp", "hanging_lamp",
 	]:
 		_models[mname] = load("res://assets/models/" + mname + ".glb") as PackedScene
+	for fname: String in [
+		"factory_roof_truss", "factory_pipe_boiler", "factory_pipe_arch",
+		"factory_pipe_column", "factory_pipe_manifold", "factory_pipe_wall",
+		"factory_tank", "factory_crates",
+	]:
+		var fpath: String = "res://assets/models/old_factory/" + fname + ".glb"
+		if ResourceLoader.exists(fpath):
+			_models[fname] = load(fpath) as PackedScene
 
 
 func _apply_mat_recursive(node: Node, mat: Material, skip_name_substr: String = "") -> void:
@@ -631,8 +657,354 @@ func _set_gi_static_recursive(node: Node) -> void:
 		_set_gi_static_recursive(c)
 
 
+func _ensure_realistic_bone_cache() -> void:
+	if not _skel_bone_meshes.is_empty():
+		return
+	if _skel_scene == null and ResourceLoader.exists("res://assets/models/enemies/skeleton_warrior.glb"):
+		_skel_scene = load("res://assets/models/enemies/skeleton_warrior.glb") as PackedScene
+	if _bip01_skel_scene == null and ResourceLoader.exists("res://models/skeleton-animated/source/Skeleton animated.fbx"):
+		_bip01_skel_scene = load("res://models/skeleton-animated/source/Skeleton animated.fbx") as PackedScene
+	if _skel_sword_scene == null and ResourceLoader.exists("res://assets/models/weapons/skeleton_rusty_sword.glb"):
+		_skel_sword_scene = load("res://assets/models/weapons/skeleton_rusty_sword.glb") as PackedScene
+	if _skel_shield_scene == null and ResourceLoader.exists("res://assets/models/weapons/skeleton_viking_shield.glb"):
+		_skel_shield_scene = load("res://assets/models/weapons/skeleton_viking_shield.glb") as PackedScene
+
+	var sh := load("res://assets/shaders/enemy_pbr.gdshader") as Shader
+	if sh:
+		var make_mat := func(folder: String, tint: Color, uv_s: float, nrm_s: float, met: float, rgh_s: float, rim_col: Color) -> ShaderMaterial:
+			var sm := ShaderMaterial.new()
+			sm.shader = sh
+			var base := "res://assets/textures/enemies/" + folder + "/"
+			sm.set_shader_parameter("albedo_tex", load(base + "albedo.png") as Texture2D)
+			sm.set_shader_parameter("normal_tex", load(base + "normal.png") as Texture2D)
+			sm.set_shader_parameter("roughness_tex", load(base + "roughness.png") as Texture2D)
+			sm.set_shader_parameter("ao_tex", load(base + "ao.png") as Texture2D)
+			sm.set_shader_parameter("tint", tint)
+			sm.set_shader_parameter("uv_scale", uv_s)
+			sm.set_shader_parameter("normal_strength", nrm_s)
+			sm.set_shader_parameter("metallic_val", met)
+			sm.set_shader_parameter("roughness_scale", rgh_s)
+			sm.set_shader_parameter("rim_color", rim_col)
+			sm.set_shader_parameter("rim_strength", 0.06)
+			sm.set_shader_parameter("vertex_ao_strength", 1.0)
+			return sm
+		var bone_m: ShaderMaterial = make_mat.call("aged_bone", Color(0.80, 0.74, 0.64), 3.0, 1.75, 0.0, 1.08, Color(0.28, 0.24, 0.20))
+		bone_m.set_shader_parameter("cavity_color", Color(0.032, 0.022, 0.015))
+		bone_m.set_shader_parameter("grime_color", Color(0.062, 0.050, 0.036))
+		bone_m.set_shader_parameter("ridge_highlight", 0.26)
+		bone_m.set_shader_parameter("mottle_strength", 0.74)
+		_skel_pbr_mats["Bone"] = bone_m
+		_skel_pbr_mats["SpikesBone"] = bone_m
+		var cav_m: ShaderMaterial = make_mat.call("aged_bone", Color(0.010, 0.008, 0.007), 1.0, 0.15, 0.0, 1.6, Color(0.0, 0.0, 0.0))
+		cav_m.set_shader_parameter("rim_strength", 0.0)
+		_skel_pbr_mats["DarkCavity"] = cav_m
+		var iron_m: ShaderMaterial = make_mat.call("tarnished_iron", Color(0.52, 0.45, 0.40), 3.0, 1.65, 0.80, 1.10, Color(0.30, 0.26, 0.24))
+		iron_m.set_shader_parameter("cavity_color", Color(0.14, 0.052, 0.022))
+		iron_m.set_shader_parameter("grime_color", Color(0.06, 0.042, 0.028))
+		iron_m.set_shader_parameter("ridge_highlight", 0.34)
+		iron_m.set_shader_parameter("mottle_strength", 0.48)
+		_skel_pbr_mats["DarkIron"] = iron_m
+		_skel_pbr_mats["ShackleIron"] = iron_m
+		var cloth_m: ShaderMaterial = make_mat.call("tattered_cloth", Color(0.56, 0.22, 0.18), 3.8, 1.55, 0.0, 1.22, Color(0.20, 0.10, 0.08))
+		_skel_pbr_mats["TatteredCloth"] = cloth_m
+
+		# 2K UV PBR material matching live SKELETON_WARRIOR (Skeleton animated.fbx) so fallen/sleeper
+		# skeletons look identical before and after waking up
+		var bip_base := "res://models/skeleton-animated/textures/"
+		if ResourceLoader.exists(bip_base + "Skeleton_Body_BaseColor.png"):
+			var bsm := ShaderMaterial.new()
+			bsm.shader = sh
+			bsm.set_shader_parameter("use_uv_maps", true)
+			bsm.set_shader_parameter("albedo_tex", load(bip_base + "Skeleton_Body_BaseColor.png") as Texture2D)
+			bsm.set_shader_parameter("normal_tex", load(bip_base + "Skeleton_Body_Normal.png") as Texture2D)
+			bsm.set_shader_parameter("roughness_tex", load(bip_base + "Skeleton_Body_Roughness.png") as Texture2D)
+			bsm.set_shader_parameter("ao_tex", load(bip_base + "Skeleton_Body_AO.png") as Texture2D)
+			bsm.set_shader_parameter("tint", Color(0.92, 0.88, 0.82))
+			bsm.set_shader_parameter("rim_color", Color(0.32, 0.30, 0.28))
+			bsm.set_shader_parameter("normal_strength", 1.45)
+			bsm.set_shader_parameter("metallic_val", 0.0)
+			bsm.set_shader_parameter("roughness_scale", 1.05)
+			bsm.set_shader_parameter("rim_strength", 0.06)
+			bsm.set_shader_parameter("mottle_strength", 0.25)
+			_bip01_bone_mat = bsm
+
+	if _skel_scene != null:
+		var tmp := _skel_scene.instantiate()
+		for part_name in ["Ribcage", "Skull", "SkullCavity", "JawMesh", "ArmR_Bone", "ForearmR_Bone", "LegL_Femur", "KneeL_Shin"]:
+			var found := tmp.find_child(part_name, true, false)
+			if found is MeshInstance3D and found.mesh != null:
+				_skel_bone_meshes[part_name] = found.mesh
+		tmp.free()
+
+
+func _apply_realistic_skel_mats(node: Node) -> void:
+	if node is MeshInstance3D and node.mesh != null:
+		var orig: Material = node.mesh.surface_get_material(0)
+		var mname: String = orig.resource_name if orig else ""
+		var sm: Material = _skel_pbr_mats.get(mname, _skel_pbr_mats.get("Bone", null))
+		if sm != null:
+			node.material_override = sm
+	for c in node.get_children():
+		_apply_realistic_skel_mats(c)
+
+
+func _spawn_realistic_bone_cluster(pos: Vector3, rot_y: float, scl: Vector3) -> Node3D:
+	_ensure_realistic_bone_cache()
+	if _skel_bone_meshes.is_empty():
+		return null
+	var root := Node3D.new()
+	root.name = "RealisticBoneCluster"
+	root.position = pos
+	root.rotation.y = rot_y
+	root.scale = scl
+	var bone_mat: Material = _skel_pbr_mats.get("Bone", null)
+	var cav_mat: Material = _skel_pbr_mats.get("DarkCavity", null)
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(abs(pos.x * 73.0 + pos.z * 197.0 + rot_y * 31.0)) + 1337
+	var variant := rng.randi() % 3
+
+	var add_bone := func(mkey: String, p: Vector3, r: Vector3, s: float = 1.0, mat: Material = bone_mat) -> void:
+		var m: Mesh = _skel_bone_meshes.get(mkey, null)
+		if m == null:
+			return
+		var mi := MeshInstance3D.new()
+		mi.mesh = m
+		mi.position = p
+		mi.rotation = r
+		mi.scale = Vector3.ONE * s
+		if mat != null:
+			mi.material_override = mat
+		mi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		root.add_child(mi)
+
+	# Detailed sculpted skull + dark inner cavity tilted naturally on the floor
+	var skull_p := Vector3(rng.randf_range(-0.22, 0.22), 0.065, rng.randf_range(-0.18, 0.18))
+	var skull_r := Vector3(rng.randf_range(-0.42, 0.38), rng.randf_range(-PI, PI), rng.randf_range(-0.48, 0.48))
+	var skull_s := rng.randf_range(0.95, 1.12)
+	add_bone.call("Skull", skull_p, skull_r, skull_s, bone_mat)
+	add_bone.call("SkullCavity", skull_p, skull_r, skull_s, cav_mat)
+	# Detached mandible resting nearby
+	add_bone.call("JawMesh", skull_p + Vector3(rng.randf_range(-0.22, 0.22), -0.02, rng.randf_range(-0.22, 0.22)),
+		Vector3(rng.randf_range(-0.25, 0.25), rng.randf_range(-PI, PI), rng.randf_range(-0.3, 0.3)), skull_s, bone_mat)
+
+	# Partially collapsed ribcage on 2 of 3 variants
+	if variant != 2:
+		var rib_p := Vector3(rng.randf_range(-0.26, 0.26), 0.13, rng.randf_range(-0.24, 0.24))
+		var rib_r := Vector3(PI * 0.5 + rng.randf_range(-0.18, 0.18), rng.randf_range(-PI, PI), rng.randf_range(-0.45, 0.45))
+		add_bone.call("Ribcage", rib_p, rib_r, rng.randf_range(0.86, 1.02), bone_mat)
+
+	# 4-5 scattered femurs, shins, and arm bones resting flat on the floor
+	var limb_keys := ["LegL_Femur", "KneeL_Shin", "ArmR_Bone", "ForearmR_Bone", "LegL_Femur"]
+	var limb_count := 4 if variant != 2 else 5
+	for i in limb_count:
+		var lk: String = limb_keys[i % limb_keys.size()]
+		var ang := (float(i) / float(limb_count)) * TAU + rng.randf_range(-0.45, 0.45)
+		var dist := rng.randf_range(0.18, 0.46)
+		var lp := Vector3(cos(ang) * dist, 0.038 + float(i % 2) * 0.012, sin(ang) * dist)
+		var lr := Vector3(PI * 0.5 + rng.randf_range(-0.08, 0.08), rng.randf_range(-PI, PI), rng.randf_range(-0.12, 0.12))
+		if lk == "ForearmR_Bone":
+			lr.x = rng.randf_range(-0.12, 0.12)
+		add_bone.call(lk, lp, lr, rng.randf_range(0.88, 1.08), bone_mat)
+
+	add_child(root)
+	_prop_count += 1
+	return root
+
+
+func _apply_mat_override_recursive(node: Node, mat: Material) -> void:
+	if node is MeshInstance3D:
+		(node as MeshInstance3D).material_override = mat
+	for c in node.get_children():
+		_apply_mat_override_recursive(c, mat)
+
+
+func _find_node_by_type(node: Node, cls: String) -> Node:
+	if node.get_class() == cls:
+		return node
+	for c in node.get_children():
+		var found := _find_node_by_type(c, cls)
+		if found != null:
+			return found
+	return null
+
+
+func _pose_bip01_bone(skel3d: Skeleton3D, bname: String, euler_deg: Vector3) -> void:
+	var idx := skel3d.find_bone(bname)
+	if idx < 0:
+		return
+	var rest_q := skel3d.get_bone_rest(idx).basis.orthonormalized().get_rotation_quaternion()
+	var dq := Quaternion.from_euler(Vector3(deg_to_rad(euler_deg.x), deg_to_rad(euler_deg.y), deg_to_rad(euler_deg.z)))
+	skel3d.set_bone_pose_rotation(idx, (rest_q * dq).normalized())
+
+
+func _spawn_realistic_fallen_skeleton(pos: Vector3, rot_y: float, scl: Vector3) -> Node3D:
+	_ensure_realistic_bone_cache()
+	if _bip01_skel_scene == null and _skel_scene == null:
+		return null
+	var root := Node3D.new()
+	root.name = "RealisticFallenSkeleton"
+	root.position = pos
+	root.rotation.y = rot_y
+	root.scale = scl
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(abs(pos.x * 53.0 + pos.z * 131.0)) + 42
+	var pose_id := rng.randi() % 3
+
+	if _bip01_skel_scene != null:
+		# Use the exact same Bip01 anatomical skeleton model & 2K PBR bone material as live SKELETON_WARRIOR
+		# so decoys and waking ambushers match seamlessly with zero model swap pop!
+		var skel := _bip01_skel_scene.instantiate() as Node3D
+		var ap := _find_node_by_type(skel, "AnimationPlayer") as AnimationPlayer
+		if ap != null:
+			ap.stop()
+		if _bip01_bone_mat != null:
+			_apply_mat_override_recursive(skel, _bip01_bone_mat)
+
+		var skel3d := _find_node_by_type(skel, "Skeleton3D") as Skeleton3D
+		if pose_id == 0:
+			# Sprawled on back, head lolled to one side, limbs relaxed
+			skel.position = Vector3(0.0, 0.14, 0.0)
+			skel.rotation = Vector3(-PI * 0.5, PI, 0.08)
+			if skel3d != null:
+				_pose_bip01_bone(skel3d, "Bip01_Head1", Vector3(14.0, 26.0, 12.0))
+				_pose_bip01_bone(skel3d, "Bip01_L_UpperArm", Vector3(12.0, -18.0, 42.0))
+				_pose_bip01_bone(skel3d, "Bip01_L_Forearm", Vector3(0.0, 24.0, 12.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_UpperArm", Vector3(-14.0, 20.0, -48.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_Forearm", Vector3(0.0, -28.0, -10.0))
+				_pose_bip01_bone(skel3d, "Bip01_L_Thigh", Vector3(8.0, 10.0, 12.0))
+				_pose_bip01_bone(skel3d, "Bip01_L_Calf", Vector3(0.0, 0.0, -18.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_Thigh", Vector3(6.0, -8.0, -10.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_Calf", Vector3(0.0, 0.0, -10.0))
+		elif pose_id == 1:
+			# Curled on side
+			skel.position = Vector3(0.0, 0.16, 0.0)
+			skel.rotation = Vector3(-PI * 0.48, PI, 1.38)
+			if skel3d != null:
+				_pose_bip01_bone(skel3d, "Bip01_Spine1", Vector3(0.0, 12.0, 10.0))
+				_pose_bip01_bone(skel3d, "Bip01_Head1", Vector3(18.0, -22.0, -14.0))
+				_pose_bip01_bone(skel3d, "Bip01_L_UpperArm", Vector3(-22.0, -14.0, 26.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_UpperArm", Vector3(-30.0, 12.0, -28.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_Forearm", Vector3(0.0, -42.0, 0.0))
+				_pose_bip01_bone(skel3d, "Bip01_L_Thigh", Vector3(0.0, 8.0, 28.0))
+				_pose_bip01_bone(skel3d, "Bip01_L_Calf", Vector3(0.0, 0.0, -42.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_Thigh", Vector3(0.0, -6.0, 14.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_Calf", Vector3(0.0, 0.0, -24.0))
+		else:
+			# Collapsed face-down sprawl
+			skel.position = Vector3(0.0, 0.14, 0.0)
+			skel.rotation = Vector3(PI * 0.5, PI, -0.06)
+			if skel3d != null:
+				_pose_bip01_bone(skel3d, "Bip01_Head1", Vector3(-12.0, -38.0, 14.0))
+				_pose_bip01_bone(skel3d, "Bip01_L_UpperArm", Vector3(-10.0, -14.0, 38.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_UpperArm", Vector3(14.0, 12.0, -56.0))
+				_pose_bip01_bone(skel3d, "Bip01_L_Thigh", Vector3(-6.0, 8.0, 10.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_Thigh", Vector3(-8.0, -8.0, -8.0))
+				_pose_bip01_bone(skel3d, "Bip01_R_Calf", Vector3(0.0, 0.0, -16.0))
+		root.add_child(skel)
+	else:
+		var skel := _skel_scene.instantiate() as Node3D
+		var hide_names := ["Eyes", "SwordHilt", "SwordBlade", "BucklerWood", "BucklerIron"]
+		for hn in hide_names:
+			var ch := skel.find_child(hn, true, false)
+			if ch is Node3D:
+				ch.visible = false
+		_apply_realistic_skel_mats(skel)
+		skel.position = Vector3(0.0, 0.15, 0.0)
+		skel.rotation = Vector3(-PI * 0.5, 0.0, 0.08)
+		skel.scale = Vector3.ONE * 0.94
+		root.add_child(skel)
+
+	# Scatter the upgraded rusty sword & viking shield beside the fallen warrior
+	if _skel_sword_scene != null:
+		var sw := _skel_sword_scene.instantiate() as Node3D
+		sw.position = Vector3(0.46, 0.035, 0.18)
+		sw.rotation = Vector3(PI * 0.5, 0.65, 0.12)
+		sw.scale = Vector3.ONE * 1.05
+		root.add_child(sw)
+	if _skel_shield_scene != null:
+		var sh_inst := _skel_shield_scene.instantiate() as Node3D
+		sh_inst.position = Vector3(-0.52, 0.04, -0.14)
+		sh_inst.rotation = Vector3(-PI * 0.5 + 0.10, -0.42, 0.08)
+		sh_inst.scale = Vector3.ONE * 0.32
+		root.add_child(sh_inst)
+
+	_set_gi_static_recursive(root)
+	add_child(root)
+	_prop_count += 1
+	sleeper_corpse_candidates.append({
+		"node": root,
+		"pos": pos,
+		"rot_y": rot_y,
+		"sector_id": get_sector_id_at(pos),
+	})
+	return root
+
+
+func _sprinkle_fallen_skeletons(target_total: int = 8) -> void:
+	if cells.is_empty():
+		return
+	var open_spots: Array[Vector3] = []
+	for gz in range(1, GRID_H - 1):
+		for gx in range(1, GRID_W - 1):
+			var c: Dictionary = cells[_idx(gx, gz)]
+			if int(c.type) != CellType.FLOOR:
+				continue
+			# Require at least 3 open cardinal neighbors so the prone body never clips into walls or narrow doorways
+			var open_n := 0
+			for d in [[1, 0], [-1, 0], [0, 1], [0, -1]]:
+				var nc: Dictionary = cells[_idx(gx + int(d[0]), gz + int(d[1]))]
+				if int(nc.type) == CellType.FLOOR and absf(float(nc.floor_h) - float(c.floor_h)) < 0.35:
+					open_n += 1
+			if open_n < 3:
+				continue
+			var p := cell_center(gx, gz)
+			if player_start != Vector3.ZERO and p.distance_to(player_start) < 6.0:
+				continue
+			if exit_pos != Vector3.ZERO and p.distance_to(exit_pos) < 3.0:
+				continue
+			if boss_pos != Vector3.ZERO and p.distance_to(boss_pos) < 3.5:
+				continue
+			if key_pos != Vector3.ZERO and p.distance_to(key_pos) < 2.2:
+				continue
+			open_spots.append(p)
+
+	if open_spots.is_empty():
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(abs(current_level * 997 + 1337 + open_spots.size() * 31))
+	for i in range(open_spots.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var tmp: Vector3 = open_spots[i]
+		open_spots[i] = open_spots[j]
+		open_spots[j] = tmp
+
+	for p in open_spots:
+		if sleeper_corpse_candidates.size() >= target_total:
+			break
+		var too_close := false
+		for existing in sleeper_corpse_candidates:
+			var ep: Vector3 = existing.pos
+			if ep.distance_to(p) < 5.5:
+				too_close = true
+				break
+		if too_close:
+			continue
+		var jitter := Vector3(rng.randf_range(-0.35, 0.35), 0.0, rng.randf_range(-0.35, 0.35))
+		_spawn_model("fallen_challenger", p + jitter, rng.randf_range(0.0, TAU))
+
+
 func _spawn_model(mname: String, pos: Vector3, rot_y: float = 0.0, scl: Vector3 = Vector3.ONE,
 		override_mat: Material = null, skip_substr: String = "") -> Node3D:
+	if mname == "bone_cluster":
+		var bc := _spawn_realistic_bone_cluster(pos, rot_y, scl)
+		if bc != null:
+			return bc
+	elif mname == "fallen_challenger":
+		var fc := _spawn_realistic_fallen_skeleton(pos, rot_y, scl)
+		if fc != null:
+			return fc
 	var scene: PackedScene = _models.get(mname, null)
 	if scene == null:
 		return null
@@ -649,8 +1021,19 @@ func _spawn_model(mname: String, pos: Vector3, rot_y: float = 0.0, scl: Vector3 
 
 
 func build_crucible_arena() -> void:
-	# Symmetrical vaulted Obsidian Colosseum for Crucible Endless Arena Mode!
-	var cs_list: Array = []
+	# 3-Tier Vertical Industrial Foundry Colosseum for Crucible Endless Arena Mode!
+	# - GROUND FLOOR (fh=0.0): Central Smelter Arena, West Pipe Gallery, East Boiler Corridor, North Machinery Wing
+	# - 2ND FLOOR (fh=+3.2): Full West/North/East Upper Catwalk Ring, Command Control Deck, Smelter Purge Switch & Relic Vault
+	# - BASEMENT (fh=-1.6 -> -3.2): Sub-Floor Maintenance Tunnels, Deep Smelter Reactor Cavern, Slag Trenches & Forbidden Forge Vault
+	var cmap: Dictionary = {}
+	var put_cell := func(gx: int, gz: int, ct: int, fh: float, ch: float, sid: int, wm: int, fm: int, cm: int) -> void:
+		cmap["%d,%d" % [gx, gz]] = {
+			"x": gx, "z": gz, "t": ct,
+			"fh": fh, "ch": ch, "sid": sid,
+			"wm": wm, "fm": fm, "cm": cm,
+		}
+
+	# === TIER 1: GROUND FLOOR (fh = 0.0m, ch = 11.2m central hall) ===
 	var pillars := {"19,19": true, "27,19": true, "19,27": true, "27,27": true}
 	for gz in range(16, 31):
 		for gx in range(16, 31):
@@ -658,44 +1041,217 @@ func build_crucible_arena() -> void:
 			var is_balcony := (gx <= 17 or gx >= 29) and (gz <= 17 or gz >= 29)
 			var is_lava := (gx >= 22 and gx <= 24 and gz >= 22 and gz <= 24)
 			var ct: int = CellType.PILLAR if pillars.has(key) else (CellType.LAVA if is_lava else CellType.FLOOR)
-			var fh := 1.4 if is_balcony else (-0.55 if is_lava else 0.0)
-			var wm: int = MatId.OBSIDIAN_RUNE if (is_balcony or is_lava) else MatId.STONE_BRICK
-			var fm: int = MatId.LAVA if is_lava else MatId.FLAGSTONE
-			cs_list.append({
-				"x": gx, "z": gz, "t": ct,
-				"fh": fh, "ch": 8.2, "sid": 0,
-				"wm": wm, "fm": fm, "cm": MatId.DARK_SLATE,
-			})
+			var fh := 1.6 if is_balcony else (-0.55 if is_lava else 0.0)
+			var wm: int = MatId.FORGED_IRON if pillars.has(key) else (MatId.OBSIDIAN_RUNE if (is_balcony or is_lava) else MatId.CONCRETE_WALL)
+			var fm: int = MatId.LAVA if is_lava else (MatId.STEEL_PANEL if is_balcony else MatId.FLAGSTONE)
+			put_cell.call(gx, gz, ct, fh, 11.2, 0, wm, fm, MatId.DARK_SLATE)
+
+	# Ground -> Mid-Balcony Stairs (0.0 -> 1.6)
+	put_cell.call(18, 16, CellType.STAIRS_W, 0.0, 11.2, 0, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	put_cell.call(28, 16, CellType.STAIRS_E, 0.0, 11.2, 0, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	put_cell.call(18, 30, CellType.STAIRS_W, 0.0, 11.2, 0, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	put_cell.call(28, 30, CellType.STAIRS_E, 0.0, 11.2, 0, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+
+	# West Pipe Gallery (gx=12..14, gz=17..29) + 3 Archways + Switch #1 Alcove
+	for gz in range(17, 30):
+		for gx in range(12, 15):
+			put_cell.call(gx, gz, CellType.FLOOR, 0.0, 5.2, 1, MatId.CONCRETE_WALL, MatId.FACILITY_FLOOR, MatId.STEEL_PANEL)
+	for gz in [19, 20, 23, 26, 27]:
+		put_cell.call(15, gz, CellType.FLOOR, 0.0, 4.6, 1, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+	put_cell.call(11, 23, CellType.FLOOR, 0.0, 3.8, 1, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+
+	# East Boiler Corridor (gx=32..34, gz=17..29) + 3 Archways + Secret #2 Pushable Wall & Soul Alcove
+	for gz in range(17, 30):
+		for gx in range(32, 35):
+			put_cell.call(gx, gz, CellType.FLOOR, 0.0, 5.2, 2, MatId.CONCRETE_WALL, MatId.FACILITY_FLOOR, MatId.STEEL_PANEL)
+	for gz in [19, 20, 23, 26, 27]:
+		put_cell.call(31, gz, CellType.FLOOR, 0.0, 4.6, 2, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+	put_cell.call(35, 23, CellType.SECRET_WALL, 0.0, 4.0, 2, MatId.OBSIDIAN_RUNE, MatId.FLAGSTONE, MatId.DARK_SLATE)
+	for gz in range(22, 25):
+		for gx in range(36, 38):
+			put_cell.call(gx, gz, CellType.FLOOR, 0.0, 4.0, 2, MatId.OBSIDIAN_RUNE, MatId.FLAGSTONE, MatId.DARK_SLATE)
+
+	# North Machinery Wing (gx=19..27, gz=12..14) + Twin Passages + Secret #1 North Armory Vault
+	for gz in range(12, 15):
+		for gx in range(19, 28):
+			put_cell.call(gx, gz, CellType.FLOOR, 0.0, 6.2, 3, MatId.CONCRETE_WALL, MatId.FACILITY_FLOOR, MatId.STEEL_PANEL)
+	for gx in [20, 21, 25, 26]:
+		put_cell.call(gx, 15, CellType.FLOOR, 0.0, 5.2, 3, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+	put_cell.call(23, 11, CellType.DOOR, 0.0, 4.2, 3, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+	for gz in range(9, 11):
+		for gx in range(22, 25):
+			put_cell.call(gx, gz, CellType.FLOOR, 0.0, 4.2, 3, MatId.OBSIDIAN_RUNE, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+
+	# === TIER 2: 2ND FLOOR — UPPER CATWALK RING & NORTH COMMAND DECK (fh = +3.2m) ===
+	# NW Ascent from NW Mid-Balcony (16,16 @ 1.6) -> (15,16 @ 1.6) -> stair (14,16 @ 1.6->3.2) -> (11..13, 15..16 @ 3.2)
+	put_cell.call(15, 16, CellType.FLOOR, 1.6, 9.2, 5, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	put_cell.call(14, 16, CellType.STAIRS_W, 1.6, 9.2, 5, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	for gz in range(15, 17):
+		for gx in range(11, 14):
+			put_cell.call(gx, gz, CellType.FLOOR, 3.2, 9.2, 5, MatId.CONCRETE_WALL, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+
+	# NE Ascent from NE Mid-Balcony (30,16 @ 1.6) -> (31,16 @ 1.6) -> stair (32,16 @ 1.6->3.2) -> (33..38, 15..16 @ 3.2)
+	put_cell.call(31, 16, CellType.FLOOR, 1.6, 9.2, 5, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	put_cell.call(32, 16, CellType.STAIRS_E, 1.6, 9.2, 5, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	for gz in range(15, 17):
+		for gx in range(33, 39):
+			put_cell.call(gx, gz, CellType.FLOOR, 3.2, 9.2, 5, MatId.CONCRETE_WALL, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+
+	# West 2nd Floor Catwalk Gallery (gx=7..10, gz=15..29) + West Upper Connector (gx=9..11, gz=6..14)
+	for gz in range(15, 30):
+		for gx in range(7, 11):
+			put_cell.call(gx, gz, CellType.FLOOR, 3.2, 9.0, 5, MatId.CONCRETE_WALL, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	for gz in range(6, 15):
+		for gx in range(9, 12):
+			put_cell.call(gx, gz, CellType.FLOOR, 3.2, 8.8, 5, MatId.CONCRETE_WALL, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+
+	# East 2nd Floor Catwalk Gallery (gx=39..41, gz=15..29) + East Upper Connector (gx=38..40, gz=6..14)
+	for gz in range(15, 30):
+		for gx in range(39, 42):
+			put_cell.call(gx, gz, CellType.FLOOR, 3.2, 9.0, 5, MatId.CONCRETE_WALL, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	for gz in range(6, 15):
+		for gx in range(38, 41):
+			put_cell.call(gx, gz, CellType.FLOOR, 3.2, 8.8, 5, MatId.CONCRETE_WALL, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+
+	# 2nd Floor North Command Bridge (gx=12..37, gz=5..7) + Secret #4 Relic Vault (door at 23,4 -> 22..24, 2..3)
+	for gz in range(5, 8):
+		for gx in range(12, 38):
+			var is_cmd := (gx >= 20 and gx <= 26)
+			put_cell.call(gx, gz, CellType.FLOOR, 3.2, 8.8, 6, MatId.FORGED_IRON if is_cmd else MatId.CONCRETE_WALL, MatId.HAZARD_FLOOR if is_cmd else MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	put_cell.call(23, 4, CellType.DOOR, 3.2, 7.6, 6, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+	for gz in range(2, 4):
+		for gx in range(22, 25):
+			put_cell.call(gx, gz, CellType.FLOOR, 3.2, 7.6, 6, MatId.OBSIDIAN_RUNE, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+
+	# === TIER 3: MID-SUBFLOOR TUNNELS (fh = -1.6m) & DEEP BASEMENT REACTOR (fh = -3.2m) ===
+	# West & East Descents (0.0 -> -1.6)
+	put_cell.call(13, 30, CellType.STAIRS_N, -1.6, 4.2, 4, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	put_cell.call(13, 31, CellType.FLOOR, -1.6, 3.0, 4, MatId.CONCRETE_WALL, MatId.MOSS_STONE, MatId.STEEL_PANEL)
+	put_cell.call(33, 30, CellType.STAIRS_N, -1.6, 4.2, 4, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	put_cell.call(33, 31, CellType.FLOOR, -1.6, 3.0, 4, MatId.CONCRETE_WALL, MatId.MOSS_STONE, MatId.STEEL_PANEL)
+	# Sub-Floor Tunnel Loop (gx=13..33, gz=32..33, fh=-1.6)
+	for gz in range(32, 34):
+		for gx in range(13, 34):
+			var is_sump := (gx >= 22 and gx <= 24)
+			var tch := 4.8 if is_sump else 2.8
+			put_cell.call(gx, gz, CellType.FLOOR, -1.6, tch, 4, MatId.CONCRETE_WALL, MatId.HAZARD_FLOOR if is_sump else MatId.MOSS_STONE, MatId.STEEL_PANEL)
+	put_cell.call(23, 31, CellType.STAIRS_N, -1.6, 5.2, 4, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	# Secret #3: Switch #2 Niche (16,34) + South Sub-Floor Haste Vault (door 30,34 -> 29..31, 35..36)
+	put_cell.call(16, 34, CellType.FLOOR, -1.6, 2.8, 4, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+	put_cell.call(30, 34, CellType.DOOR, -1.6, 2.8, 4, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+	for gz in range(35, 37):
+		for gx in range(29, 32):
+			put_cell.call(gx, gz, CellType.FLOOR, -1.6, 3.2, 4, MatId.OBSIDIAN_RUNE, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+
+	# Deep Basement Descents (-1.6 -> -3.2) on West (13,34) & East (33,34)
+	put_cell.call(13, 34, CellType.STAIRS_N, -3.2, 2.6, 7, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	for gz in range(35, 38):
+		for gx in range(13, 15):
+			put_cell.call(gx, gz, CellType.FLOOR, -3.2, 2.4, 7, MatId.CONCRETE_WALL, MatId.MOSS_STONE, MatId.DARK_SLATE)
+	put_cell.call(33, 34, CellType.STAIRS_N, -3.2, 2.6, 7, MatId.FORGED_IRON, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+	for gz in range(35, 38):
+		for gx in range(33, 35):
+			put_cell.call(gx, gz, CellType.FLOOR, -3.2, 2.4, 7, MatId.CONCRETE_WALL, MatId.MOSS_STONE, MatId.DARK_SLATE)
+
+	# Deep Basement Smelter Reactor Cavern (gx=13..34, gz=38..45, fh=-3.2, ch=2.6 -> 5.8m tall cavern!)
+	for gz in range(38, 46):
+		for gx in range(13, 35):
+			var is_slag := ((gx >= 17 and gx <= 19) or (gx >= 27 and gx <= 29)) and (gz >= 40 and gz <= 42)
+			var is_dais := (gx >= 21 and gx <= 25 and gz >= 40 and gz <= 43)
+			var ct := CellType.LAVA if is_slag else CellType.FLOOR
+			var fh := -3.75 if is_slag else -3.2
+			var fm := MatId.LAVA if is_slag else (MatId.HAZARD_FLOOR if is_dais else MatId.FLAGSTONE)
+			var wm := MatId.OBSIDIAN_RUNE if (is_slag or is_dais) else MatId.CONCRETE_WALL
+			put_cell.call(gx, gz, ct, fh, 2.6, 7, wm, fm, MatId.DARK_SLATE)
+	# Basement Switch #4 Alcove (12, 42) + Secret #5 Forbidden Forge Vault (door 23,46 -> 21..25, 47..49)
+	put_cell.call(12, 42, CellType.FLOOR, -3.2, 1.8, 7, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+	put_cell.call(23, 46, CellType.DOOR, -3.2, 1.8, 7, MatId.FORGED_IRON, MatId.HAZARD_FLOOR, MatId.STEEL_PANEL)
+	for gz in range(47, 50):
+		for gx in range(21, 26):
+			put_cell.call(gx, gz, CellType.FLOOR, -3.2, 2.0, 7, MatId.OBSIDIAN_RUNE, MatId.STEEL_PANEL, MatId.DARK_SLATE)
+
+	var cs_list: Array = cmap.values()
 	var to_p := func(gx: int, gz: int, y: float = 0.0) -> Array:
 		return [(gx + 0.5) * CELL_SIZE, y, (gz + 0.5) * CELL_SIZE]
+
 	var jps: Array = []
-	for jp in [[18, 18], [28, 18], [18, 28], [28, 28]]:
-		jps.append({"pos": to_p.call(int(jp[0]), int(jp[1]), 0.0), "vel_y": 11.8})
+	for jp in [
+		[18, 18, 0.0, 12.6], [28, 18, 0.0, 12.6], [18, 28, 0.0, 12.6], [28, 28, 0.0, 12.6],
+		[22, 32, -1.6, 13.8], [24, 32, -1.6, 13.8],
+		[15, 39, -3.2, 13.2], [31, 39, -3.2, 13.2],
+	]:
+		jps.append({"pos": to_p.call(int(jp[0]), int(jp[1]), float(jp[2])), "vel_y": float(jp[3])})
 	var trps: Array = []
-	for tp in [[23, 19], [23, 27], [19, 23], [27, 23]]:
-		trps.append(to_p.call(int(tp[0]), int(tp[1]), 0.0))
+	for tp in [[23, 19, 0.0], [23, 27, 0.0], [19, 23, 0.0], [27, 23, 0.0], [21, 41, -3.2], [25, 41, -3.2]]:
+		trps.append(to_p.call(int(tp[0]), int(tp[1]), float(tp[2])))
 	var urns_arr: Array = []
-	for ui in [[17, 23], [29, 23], [23, 17], [21, 17], [25, 17], [21, 29]]:
-		urns_arr.append({"pos": to_p.call(int(ui[0]), int(ui[1]), 0.0), "loot": PickupItem.Kind.HEALTH if int(ui[0]) % 2 == 0 else PickupItem.Kind.AMMO})
+	for ui in [
+		[17, 23, 0.0], [29, 23, 0.0], [23, 17, 0.0], [13, 19, 0.0], [13, 27, 0.0],
+		[33, 19, 0.0], [33, 27, 0.0], [21, 13, 0.0], [25, 13, 0.0],
+		[19, 32, -1.6], [27, 32, -1.6],
+		[9, 18, 3.2], [9, 26, 3.2], [40, 18, 3.2], [40, 26, 3.2], [16, 6, 3.2], [30, 6, 3.2],
+		[15, 43, -3.2], [31, 43, -3.2], [23, 39, -3.2],
+	]:
+		urns_arr.append({"pos": to_p.call(int(ui[0]), int(ui[1]), float(ui[2])), "loot": PickupItem.Kind.HEALTH if int(ui[0]) % 2 == 0 else PickupItem.Kind.AMMO})
+
+	# Weapons placed across all 3 floors (grants unlock, Akimbo Dual-Wield for Pistol/SMG, or reserve ammo!)
+	var wpns: Array = [
+		{"pos": to_p.call(23, 14, 0.0),  "weapon_id": PlayerExplorer.WeaponId.REVOLVER},    # Ground Floor North Machinery Wing -> Dual Revolvers!
+		{"pos": to_p.call(23, 42, -3.2), "weapon_id": PlayerExplorer.WeaponId.SHOTGUN},     # Basement Reactor Dais
+		{"pos": to_p.call(8, 22, 3.2),   "weapon_id": PlayerExplorer.WeaponId.MACHINEGUN},  # 2nd Floor West Gallery -> Dual SMGs!
+		{"pos": to_p.call(40, 22, 3.2),  "weapon_id": PlayerExplorer.WeaponId.CROSSBOW},    # 2nd Floor East Gallery
+		{"pos": to_p.call(18, 6, 3.2),   "weapon_id": PlayerExplorer.WeaponId.MORTAR},      # 2nd Floor North Command Deck
+		{"pos": to_p.call(23, 2, 3.2),   "weapon_id": PlayerExplorer.WeaponId.ASTRAL_STAFF},# Secret #4: 2nd Floor Relic Vault
+	]
+
+	# Secret vault & multi-tier pickups (all powerups & weapons also recharge every 3 waves!)
+	var pks: Array = [
+		# Secret #1 — North Armory Vault (Ground Floor)
+		{"pos": to_p.call(23, 9, 0.0), "kind": PickupItem.Kind.OVERCHARGE},
+		{"pos": to_p.call(22, 10, 0.0), "kind": PickupItem.Kind.ARMOR},
+		{"pos": to_p.call(24, 10, 0.0), "kind": PickupItem.Kind.AMMO},
+		# Secret #2 — East Smelter Soul Alcove (Ground Floor)
+		{"pos": to_p.call(37, 23, 0.0), "kind": PickupItem.Kind.MEGA_SOUL},
+		{"pos": to_p.call(36, 22, 0.0), "kind": PickupItem.Kind.AMMO},
+		# Secret #3 — South Sub-Floor Haste Vault (Mid-Subfloor)
+		{"pos": to_p.call(30, 36, -1.6), "kind": PickupItem.Kind.HASTE},
+		{"pos": to_p.call(29, 35, -1.6), "kind": PickupItem.Kind.HEALTH},
+		{"pos": to_p.call(31, 35, -1.6), "kind": PickupItem.Kind.AMMO},
+		# Secret #4 — 2nd Floor Command Relic Vault
+		{"pos": to_p.call(22, 3, 3.2), "kind": PickupItem.Kind.OVERCHARGE},
+		{"pos": to_p.call(24, 3, 3.2), "kind": PickupItem.Kind.AMMO},
+		# Secret #5 — Deep Basement Forbidden Forge Vault (JACKPOT!)
+		{"pos": to_p.call(23, 48, -3.2), "kind": PickupItem.Kind.MEGA_SOUL},
+		{"pos": to_p.call(22, 48, -3.2), "kind": PickupItem.Kind.OVERCHARGE},
+		{"pos": to_p.call(24, 48, -3.2), "kind": PickupItem.Kind.HASTE},
+		{"pos": to_p.call(21, 47, -3.2), "kind": PickupItem.Kind.ARMOR},
+		{"pos": to_p.call(25, 47, -3.2), "kind": PickupItem.Kind.AMMO},
+		# 2nd Floor & Basement Tactical Supplies
+		{"pos": to_p.call(28, 6, 3.2), "kind": PickupItem.Kind.ARMOR},
+		{"pos": to_p.call(8, 28, 3.2), "kind": PickupItem.Kind.HEALTH},
+		{"pos": to_p.call(15, 44, -3.2), "kind": PickupItem.Kind.HEALTH},
+		{"pos": to_p.call(31, 44, -3.2), "kind": PickupItem.Kind.AMMO},
+	]
+
 	var lts: Array = []
 	for br in [[17, 20], [17, 26], [29, 20], [29, 26], [20, 17], [26, 17], [20, 29], [26, 29]]:
 		lts.append({"kind": "torch", "pos": to_p.call(int(br[0]), int(br[1]), 0.6)})
 
 	var data := {
 		"version": 1,
-		"title": "The Crucible Arena",
+		"title": "The Mega Foundry Crucible",
 		"theme": "dungeon",
 		"exit_mode": "boss",
 		"player_start": to_p.call(23, 28, 0.0),
 		"key_pos": [0.0, 0.0, 0.0],
 		"exit_pos": [0.0, 0.0, 0.0],
 		"gate_pos": [0.0, 0.0, 0.0],
-		"secret_pos": [0.0, 0.0, 0.0],
+		"secret_pos": to_p.call(35, 23, 0.0),
 		"boss_info": {},
 		"cells": cs_list,
 		"enemy_spawns": [],
-		"pickup_spawns": [],
-		"weapon_spawns": [],
+		"pickup_spawns": pks,
+		"weapon_spawns": wpns,
 		"urn_spawns": urns_arr,
 		"trap_spawns": trps,
 		"jump_pads": jps,
@@ -705,6 +1261,230 @@ func build_crucible_arena() -> void:
 	build_from_dict(data, false)
 	current_level = 5
 	gate_open = true
+	active_sector_names = [
+		"Central Smelter", "West Pipe Gallery", "East Boiler Corridor",
+		"North Machinery Wing", "Sub-Floor Tunnels", "2F Upper Catwalks",
+		"2F Command Deck", "Basement Reactor"
+	]
+	crucible_powerup_spawns = [
+		{"pos": cell_center(23, 9),  "kind": PickupItem.Kind.OVERCHARGE},
+		{"pos": cell_center(37, 23), "kind": PickupItem.Kind.MEGA_SOUL},
+		{"pos": cell_center(30, 36), "kind": PickupItem.Kind.HASTE},
+		{"pos": cell_center(22, 3),  "kind": PickupItem.Kind.OVERCHARGE},
+		{"pos": cell_center(23, 48), "kind": PickupItem.Kind.MEGA_SOUL},
+		{"pos": cell_center(22, 48), "kind": PickupItem.Kind.OVERCHARGE},
+		{"pos": cell_center(24, 48), "kind": PickupItem.Kind.HASTE},
+	]
+	_dress_crucible_factory()
+
+
+func rearm_smelter_purge() -> bool:
+	for sw in crucible_switches:
+		if String(sw.id) == "smelter_purge" and bool(sw.activated):
+			sw.activated = false
+			var bl: OmniLight3D = sw.beacon_light
+			if bl and is_instance_valid(bl):
+				bl.light_color = Color(1.0, 0.36, 0.12)
+				bl.light_energy = 3.6
+			return true
+	return false
+
+
+func _add_simple_box_collider(pos: Vector3, size: Vector3, rot_y: float = 0.0) -> void:
+	var sb := StaticBody3D.new()
+	sb.position = pos + Vector3(0.0, size.y * 0.5, 0.0)
+	sb.rotation.y = rot_y
+	var cs := CollisionShape3D.new()
+	var bx := BoxShape3D.new()
+	bx.size = size
+	cs.shape = bx
+	sb.add_child(cs)
+	add_child(sb)
+
+
+func _dress_crucible_factory() -> void:
+	# 1. Lock all 4 secret vault doors so their respective override switches unseal them
+	var door_locks := {
+		_idx(23, 11): ["north_vault",    "FLIP OVERRIDE SWITCH IN WEST PIPE GALLERY"],
+		_idx(30, 34): ["south_vault",    "FLIP BYPASS SWITCH IN SOUTH SUB-FLOOR TUNNEL"],
+		_idx(23, 4):  ["upper_relic",    "FLIP RELIC SWITCH IN 2F EAST CATWALK GALLERY"],
+		_idx(23, 46): ["basement_vault", "FLIP REACTOR OVERRIDE IN WEST BASEMENT ALCOVE"],
+	}
+	for d in custom_doors:
+		var ci := int(d.cidx)
+		if door_locks.has(ci):
+			d["locked_by_switch"] = String(door_locks[ci][0])
+			d["locked_hint"] = String(door_locks[ci][1])
+
+	# 2. Spawn 5 Interactive Crucible Switches (4 Secret Vaults + 1 Tactical Smelter Purge!)
+	var add_sw := func(sw_id: String, cell_pos: Vector3, wall_off: Vector3, rot_y: float, lbl: String, plaque_txt: String, v_pos: Vector3, v_col: Color, msg: String, beacon_col: Color = Color(1.0, 0.22, 0.16)) -> void:
+		var sw_pos := cell_pos + wall_off
+		var sw_node := _spawn_industrial_switch(sw_pos, rot_y, 0.85)
+		var wall_n := Vector3(sin(rot_y), 0.0, cos(rot_y))
+		var plaque_pos := Vector3(cell_pos.x, cell_pos.y + 2.08, cell_pos.z) - wall_n * (CELL_SIZE * 0.5 - 0.02)
+		_spawn_mounted_sign(plaque_pos, plaque_txt, Color(0.72, 0.44, 0.18), rot_y, 1.48, 0.52, false, 0.4, "foundry")
+		var sw_lt := OmniLight3D.new()
+		sw_lt.light_color = beacon_col
+		sw_lt.light_energy = 3.0
+		sw_lt.omni_range = 7.0
+		sw_lt.position = cell_pos + Vector3(0.0, 1.85, 0.0)
+		add_child(sw_lt)
+		crucible_switches.append({
+			"id": sw_id, "pos": cell_pos, "label": lbl, "activated": false,
+			"switch_node": sw_node, "beacon_light": sw_lt,
+			"vault_light_pos": v_pos, "vault_light_color": v_col, "unlock_msg": msg,
+		})
+
+	add_sw.call("north_vault", cell_center(11, 23), Vector3(-1.35, 1.35, 0.0), PI * 0.5,
+		"NORTH ARMORY OVERRIDE", "NORTH ARMORY\nVAULT OVERRIDE",
+		cell_center(23, 9) + Vector3(0, 2.4, 0), Color(1.0, 0.36, 0.16),
+		"SECRET #1 FOUND! — NORTH ARMORY VAULT UNSEALED (OVERCHARGE INSIDE)!")
+	add_sw.call("south_vault", cell_center(16, 34), Vector3(0.0, 1.35, 1.35), PI,
+		"SMELTER SUMP BYPASS", "SMELTER SUMP\nBYPASS VALVE",
+		cell_center(30, 36) + Vector3(0, 2.2, 0), Color(0.28, 0.88, 1.0),
+		"SECRET #3 FOUND! — SUB-FLOOR HASTE CACHE UNSEALED!")
+	add_sw.call("upper_relic", cell_center(41, 29), Vector3(1.35, 1.35, 0.0), -PI * 0.5,
+		"2F COMMAND RELIC SEAL", "COMMAND DECK\nRELIC SEAL",
+		cell_center(23, 2) + Vector3(0, 2.4, 0), Color(0.42, 0.88, 1.0),
+		"SECRET #4 FOUND! — 2F RELIC VAULT UNSEALED (ASTRAL STAFF + OVERCHARGE)!")
+	add_sw.call("basement_vault", cell_center(12, 42), Vector3(-1.35, 1.35, 0.0), PI * 0.5,
+		"BASEMENT REACTOR OVERRIDE", "REACTOR CORE\nVAULT OVERRIDE",
+		cell_center(23, 48) + Vector3(0, 2.2, 0), Color(1.0, 0.72, 0.22),
+		"SECRET #5 FOUND! — FORBIDDEN FORGE JACKPOT VAULT UNSEALED!")
+	add_sw.call("smelter_purge", cell_center(23, 7), Vector3(0.0, 1.35, 1.35), PI,
+		"SMELTER FURNACE PURGE (ARENA BLAST)", "SMELTER FURNACE\nPURGE CONTROL",
+		Vector3.ZERO, Color(1.0, 0.45, 0.12),
+		"SMELTER_PURGE_ACTIVATED", Color(1.0, 0.48, 0.12))
+
+	# 3. Overhead old-factory-free Steel Roof Trusses & Skylight Monitors (Ground, 2F Command Deck & Basement!)
+	_spawn_model("factory_roof_truss", cell_center(20, 23) + Vector3(0.0, 7.8, 0.0), 0.0, Vector3(1.18, 0.92, 1.34))
+	_spawn_model("factory_roof_truss", cell_center(26, 23) + Vector3(0.0, 7.8, 0.0), 0.0, Vector3(1.18, 0.92, 1.34))
+	_spawn_model("factory_roof_truss", cell_center(23, 13) + Vector3(0.0, 3.8, 0.0), PI * 0.5, Vector3(0.92, 0.68, 0.82))
+	_spawn_model("factory_roof_truss", cell_center(24, 6) + Vector3(0.0, 3.4, 0.0), PI * 0.5, Vector3(0.88, 0.62, 1.35))
+	_spawn_model("factory_roof_truss", cell_center(23, 41) + Vector3(0.0, 3.6, 0.0), PI * 0.5, Vector3(1.05, 0.60, 1.25))
+
+	# 4. Monumental Industrial Pipe Arches (Ground Arena + Deep Basement Reactor!)
+	_spawn_model("factory_pipe_arch", cell_center(23, 16) + Vector3(0.0, 0.0, -0.95), 0.0, Vector3(1.12, 1.02, 1.0))
+	_spawn_model("factory_pipe_arch", cell_center(23, 30) + Vector3(0.0, 0.0, 0.95), PI, Vector3(1.12, 1.02, 1.0))
+	_spawn_model("factory_pipe_arch", cell_center(23, 38) + Vector3(0.0, 0.0, -0.85), 0.0, Vector3(1.10, 0.86, 1.0))
+
+	# 5. Wall-Mounted Factory Pipe Racks (Ground, 2F Galleries, Sub-Floor & Basement)
+	for gz in [19, 23, 27]:
+		_spawn_model("factory_pipe_wall", Vector3(12.0 * CELL_SIZE + 0.24, 0.15, (gz + 0.5) * CELL_SIZE), 0.0, Vector3(1.15, 1.12, 1.15))
+		_spawn_model("factory_pipe_wall", Vector3(7.0 * CELL_SIZE + 0.24, 3.35, (gz + 0.5) * CELL_SIZE), 0.0, Vector3(1.15, 1.12, 1.15))
+		_spawn_model("factory_pipe_wall", Vector3(42.0 * CELL_SIZE - 0.24, 3.35, (gz + 0.5) * CELL_SIZE), PI, Vector3(1.15, 1.12, 1.15))
+	for gz in [19, 27]:
+		_spawn_model("factory_pipe_wall", Vector3(35.0 * CELL_SIZE - 0.24, 0.15, (gz + 0.5) * CELL_SIZE), PI, Vector3(1.15, 1.12, 1.15))
+	for gx in [18, 28]:
+		_spawn_model("factory_pipe_wall", Vector3((gx + 0.5) * CELL_SIZE, -1.55, 34.0 * CELL_SIZE - 0.22), PI * 0.5, Vector3(1.0, 0.78, 1.25))
+		_spawn_model("factory_pipe_wall", Vector3((gx + 0.5) * CELL_SIZE, -3.05, 46.0 * CELL_SIZE - 0.24), PI * 0.5, Vector3(1.1, 1.05, 1.25))
+
+	# 6. Boilers, Exhaust Columns & Pipe Manifolds across all 3 tiers
+	_spawn_model("factory_pipe_column", cell_center(19, 19) + Vector3(-1.75, 0.0, 0.0), 0.0, Vector3(1.05, 1.22, 1.05))
+	_spawn_model("factory_pipe_column", cell_center(27, 19) + Vector3(1.75, 0.0, 0.0), PI, Vector3(1.05, 1.22, 1.05))
+	_spawn_model("factory_pipe_column", cell_center(19, 27) + Vector3(-1.75, 0.0, 0.0), 0.0, Vector3(1.05, 1.22, 1.05))
+	_spawn_model("factory_pipe_column", cell_center(27, 27) + Vector3(1.75, 0.0, 0.0), PI, Vector3(1.05, 1.22, 1.05))
+
+	_spawn_model("factory_pipe_boiler", cell_center(19, 12) + Vector3(-0.95, 0.0, -0.75), PI * 0.5, Vector3(1.25, 1.25, 1.25))
+	_spawn_model("factory_pipe_boiler", cell_center(27, 12) + Vector3(0.95, 0.0, -0.75), -PI * 0.5, Vector3(1.25, 1.25, 1.25))
+	_spawn_model("factory_pipe_boiler", cell_center(14, 44) + Vector3(-0.85, 0.0, 0.85), 0.0, Vector3(1.25, 1.15, 1.25))
+	_spawn_model("factory_pipe_boiler", cell_center(33, 44) + Vector3(0.85, 0.0, 0.85), PI, Vector3(1.25, 1.15, 1.25))
+
+	for mpos in [
+		[cell_center(12, 17) + Vector3(-0.65, 0.0, -0.85), 0.0],
+		[cell_center(34, 17) + Vector3(0.65, 0.0, -0.85), PI],
+		[cell_center(12, 29) + Vector3(-0.65, 0.0, 0.85), 0.0],
+		[cell_center(34, 29) + Vector3(0.65, 0.0, 0.85), PI],
+		[cell_center(7, 29) + Vector3(-0.55, 0.0, 0.85), 0.0],
+		[cell_center(41, 15) + Vector3(0.55, 0.0, -0.85), PI],
+	]:
+		_spawn_model("factory_pipe_manifold", mpos[0], float(mpos[1]), Vector3(1.1, 1.1, 1.1))
+
+	# 7. 2nd Floor Command Deck Consoles & Holo-Table
+	_spawn_model("facility_console", cell_center(21, 5) + Vector3(0.0, 0.0, -0.8), 0.0, Vector3.ONE * 1.15)
+	_spawn_model("facility_console", cell_center(25, 5) + Vector3(0.0, 0.0, -0.8), 0.0, Vector3.ONE * 1.15)
+	_spawn_model("holo_table", cell_center(23, 6), 0.0, Vector3.ONE * 1.05)
+	_add_simple_box_collider(cell_center(23, 6), Vector3(1.6, 1.0, 1.6), 0.0)
+
+	# 8. Industrial Smelter Tanks & Stacked Crate Cover (with clean StaticBody3D colliders)
+	for tpos in [
+		cell_center(20, 13) + Vector3(-0.3, 0.0, -0.4),
+		cell_center(26, 13) + Vector3(0.3, 0.0, -0.4),
+		cell_center(15, 40) + Vector3(0.0, 0.0, 0.0),
+		cell_center(31, 40) + Vector3(0.0, 0.0, 0.0),
+		cell_center(40, 18) + Vector3(0.4, 0.0, 0.0),
+	]:
+		_spawn_model("factory_tank", tpos, PI * 0.5, Vector3(0.68, 0.92, 0.68))
+		_add_simple_box_collider(tpos, Vector3(2.5, 1.45, 2.0), 0.0)
+
+	var crate_spots := [
+		[cell_center(13, 21), 0.0], [cell_center(13, 25), PI],
+		[cell_center(33, 21), PI],  [cell_center(33, 25), 0.0],
+		[cell_center(23, 13), PI * 0.5],
+		[cell_center(9, 20), 0.0],  [cell_center(9, 25), PI],
+		[cell_center(40, 25), PI],  [cell_center(15, 6), PI * 0.5],
+		[cell_center(31, 6), PI * 0.5],
+		[cell_center(21, 39), PI * 0.5], [cell_center(25, 39), PI * 0.5],
+	]
+	for cs_item in crate_spots:
+		var cpos: Vector3 = cs_item[0]
+		var crot: float = float(cs_item[1])
+		_spawn_model("factory_crates", cpos, crot, Vector3(1.08, 1.05, 0.92))
+		_add_simple_box_collider(cpos, Vector3(0.75, 1.38, 2.45), crot)
+
+	# 9. Atmospheric Foundry Lighting across all 3 Tiers!
+	for hl in [
+		cell_center(20, 20) + Vector3(0.0, 7.6, 0.0),
+		cell_center(26, 20) + Vector3(0.0, 7.6, 0.0),
+		cell_center(20, 26) + Vector3(0.0, 7.6, 0.0),
+		cell_center(26, 26) + Vector3(0.0, 7.6, 0.0),
+		cell_center(23, 13) + Vector3(0.0, 4.4, 0.0),
+		cell_center(23, 6)  + Vector3(0.0, 4.2, 0.0),
+		cell_center(23, 42) + Vector3(0.0, 4.4, 0.0),
+	]:
+		_spawn_model("hanging_lamp", hl, 0.0, Vector3.ONE * 1.15)
+		var l := OmniLight3D.new()
+		l.light_color = Color(1.0, 0.72, 0.36)
+		l.light_energy = 3.2
+		l.omni_range = 17.5
+		l.position = hl + Vector3(0.0, -0.6, 0.0)
+		add_child(l)
+
+	# Gallery, 2nd Floor Catwalk, Sub-Floor Tunnel & Deep Basement Reactor Lights
+	for p_lt in [
+		[cell_center(13, 19) + Vector3(0, 3.6, 0), Color(1.0, 0.62, 0.28), 2.4, 12.0],
+		[cell_center(13, 23) + Vector3(0, 3.6, 0), Color(1.0, 0.58, 0.24), 2.4, 12.0],
+		[cell_center(13, 27) + Vector3(0, 3.6, 0), Color(1.0, 0.62, 0.28), 2.4, 12.0],
+		[cell_center(33, 19) + Vector3(0, 3.6, 0), Color(1.0, 0.62, 0.28), 2.4, 12.0],
+		[cell_center(33, 23) + Vector3(0, 3.6, 0), Color(1.0, 0.58, 0.24), 2.4, 12.0],
+		[cell_center(33, 27) + Vector3(0, 3.6, 0), Color(1.0, 0.62, 0.28), 2.4, 12.0],
+		# 2nd Floor Catwalk & Command Deck cool-amber industrial lighting
+		[cell_center(8, 17)  + Vector3(0, 3.8, 0), Color(0.82, 0.88, 1.0), 2.5, 13.5],
+		[cell_center(8, 23)  + Vector3(0, 3.8, 0), Color(1.0, 0.72, 0.38), 2.6, 13.5],
+		[cell_center(8, 28)  + Vector3(0, 3.8, 0), Color(0.82, 0.88, 1.0), 2.5, 13.5],
+		[cell_center(40, 17) + Vector3(0, 3.8, 0), Color(0.82, 0.88, 1.0), 2.5, 13.5],
+		[cell_center(40, 23) + Vector3(0, 3.8, 0), Color(1.0, 0.72, 0.38), 2.6, 13.5],
+		[cell_center(40, 28) + Vector3(0, 3.8, 0), Color(0.82, 0.88, 1.0), 2.5, 13.5],
+		[cell_center(16, 6)  + Vector3(0, 3.8, 0), Color(0.76, 0.88, 1.0), 2.8, 14.0],
+		[cell_center(30, 6)  + Vector3(0, 3.8, 0), Color(0.76, 0.88, 1.0), 2.8, 14.0],
+		# Sub-Floor Tunnels
+		[cell_center(15, 32) + Vector3(0, 2.0, 0), Color(1.0, 0.46, 0.18), 2.2, 11.0],
+		[cell_center(23, 32) + Vector3(0, 3.0, 0), Color(1.0, 0.54, 0.22), 2.8, 12.5],
+		[cell_center(31, 32) + Vector3(0, 2.0, 0), Color(1.0, 0.46, 0.18), 2.2, 11.0],
+		# Deep Basement Reactor fiery red-orange glow
+		[cell_center(15, 41) + Vector3(0, 3.2, 0), Color(1.0, 0.38, 0.14), 3.0, 14.5],
+		[cell_center(23, 41) + Vector3(0, 3.4, 0), Color(1.0, 0.46, 0.16), 3.4, 15.5],
+		[cell_center(31, 41) + Vector3(0, 3.2, 0), Color(1.0, 0.38, 0.14), 3.0, 14.5],
+		[cell_center(18, 44) + Vector3(0, 2.8, 0), Color(1.0, 0.34, 0.12), 2.6, 13.0],
+		[cell_center(28, 44) + Vector3(0, 2.8, 0), Color(1.0, 0.34, 0.12), 2.6, 13.0],
+	]:
+		var tl := OmniLight3D.new()
+		tl.light_color = p_lt[1]
+		tl.light_energy = float(p_lt[2])
+		tl.omni_range = float(p_lt[3])
+		tl.position = p_lt[0]
+		add_child(tl)
+	_sprinkle_fallen_skeletons(10)
 
 
 func build_dungeon(level_num: int = 1) -> void:
@@ -736,6 +1516,9 @@ func build_dungeon(level_num: int = 1) -> void:
 	custom_exit_mode = "boss"
 	custom_lights.clear()
 	custom_props.clear()
+	crucible_switches.clear()
+	crucible_powerup_spawns.clear()
+	sleeper_corpse_candidates.clear()
 	custom_doors.clear()
 	_open_door_cells.clear()
 	current_level = lv
@@ -756,6 +1539,8 @@ func build_dungeon(level_num: int = 1) -> void:
 	furnace_vents.clear()
 	jump_pads.clear()
 	custom_props.clear()
+	crucible_switches.clear()
+	crucible_powerup_spawns.clear()
 	boss_info = {}
 	exit_pos = Vector3.ZERO
 	emergency_case_pos = Vector3.ZERO
@@ -1548,6 +2333,27 @@ func _extrude_world_geometry() -> void:
 	# Smooth collision ramp builder for stairs so CharacterBody3D glides effortlessly
 	var col_faces := PackedVector3Array()
 	var nav_faces := PackedVector3Array()
+	var clerestory_glass_st := SurfaceTool.new()
+	clerestory_glass_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var clerestory_count := [0]
+	var is_true_exterior := func(gx0: int, gz0: int, dx: int, dz: int) -> bool:
+		var k := 1
+		while true:
+			var tx := gx0 + k * dx
+			var tz := gz0 + k * dz
+			if not _in_bounds(tx, tz):
+				return true
+			if cells[_idx(tx, tz)].type != CellType.SOLID:
+				return false
+			# Check side-cone for first 4 cells so oblique glances never see an adjacent room backface
+			if k <= 4:
+				for side: int in [-1, 1]:
+					var sx: int = tx + side * (-dz)
+					var sz: int = tz + side * dx
+					if _in_bounds(sx, sz) and cells[_idx(sx, sz)].type != CellType.SOLID:
+						return false
+			k += 1
+		return true
 	var add_col_quad := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
 		col_faces.append(a); col_faces.append(b); col_faces.append(c)
 		col_faces.append(a); col_faces.append(c); col_faces.append(d)
@@ -1727,8 +2533,43 @@ func _extrude_world_geometry() -> void:
 				if solid_n:
 					var wa := Vector3(p0.x, fy, p0.z); var wb := Vector3(p0.x, cy, p0.z)
 					var wc := Vector3(p1.x, cy, p1.z); var wd := Vector3(p1.x, fy, p1.z)
-					_add_quad_cw(wall_st, wa, wb, wc, wd, n)
 					add_col_quad.call(wa, wb, wc, wd)
+					var make_clerestory := false
+					var wy0 := maxf(fy + 2.25, cy - 1.45)
+					var wy1 := cy - 0.34
+					if is_facility_theme() and not is_open and c.type == CellType.FLOOR and (cy - fy) >= 3.4 and (wy1 - wy0) >= 0.72 and ((gx + gz) % 2 == 0):
+						if is_true_exterior.call(gx, gz, nx - gx, nz - gz):
+							make_clerestory = true
+					if make_clerestory:
+						clerestory_count[0] += 1
+						var w_dir := (p1 - p0).normalized()
+						var mx := 0.55
+						var q0 := p0 + w_dir * mx
+						var q1 := p1 - w_dir * mx
+						# Lower wall, upper lintel, and left/right jambs around rectangular opening
+						_add_quad_cw(wall_st, Vector3(p0.x, fy, p0.z), Vector3(p0.x, wy0, p0.z), Vector3(p1.x, wy0, p1.z), Vector3(p1.x, fy, p1.z), n)
+						_add_quad_cw(wall_st, Vector3(p0.x, wy1, p0.z), Vector3(p0.x, cy, p0.z), Vector3(p1.x, cy, p1.z), Vector3(p1.x, wy1, p1.z), n)
+						_add_quad_cw(wall_st, Vector3(p0.x, wy0, p0.z), Vector3(p0.x, wy1, p0.z), Vector3(q0.x, wy1, q0.z), Vector3(q0.x, wy0, q0.z), n)
+						_add_quad_cw(wall_st, Vector3(q1.x, wy0, q1.z), Vector3(q1.x, wy1, q1.z), Vector3(p1.x, wy1, p1.z), Vector3(p1.x, wy0, p1.z), n)
+						# Recessed industrial steel window frame (sill, header, left/right reveals)
+						var out_off := -n * 0.24
+						_add_quad_cw(trim_st, Vector3(q0.x, wy0, q0.z), Vector3(q0.x, wy0, q0.z) + out_off, Vector3(q1.x, wy0, q1.z) + out_off, Vector3(q1.x, wy0, q1.z), Vector3.UP)
+						_add_quad_cw(trim_st, Vector3(q0.x, wy1, q0.z), Vector3(q1.x, wy1, q1.z), Vector3(q1.x, wy1, q1.z) + out_off, Vector3(q0.x, wy1, q0.z) + out_off, Vector3.DOWN)
+						_add_quad_cw(trim_st, Vector3(q0.x, wy0, q0.z), Vector3(q0.x, wy1, q0.z), Vector3(q0.x, wy1, q0.z) + out_off, Vector3(q0.x, wy0, q0.z) + out_off, w_dir)
+						_add_quad_cw(trim_st, Vector3(q1.x, wy0, q1.z), Vector3(q1.x, wy0, q1.z) + out_off, Vector3(q1.x, wy1, q1.z) + out_off, Vector3(q1.x, wy1, q1.z), -w_dir)
+						# Central vertical steel mullion dividing the window into twin armored panes
+						var qmid := (q0 + q1) * 0.5
+						var m0 := qmid - w_dir * 0.055 - n * 0.09
+						var m1 := qmid + w_dir * 0.055 - n * 0.09
+						var m_off := -n * 0.09
+						_add_quad_cw(trim_st, Vector3(m0.x, wy0, m0.z), Vector3(m0.x, wy1, m0.z), Vector3(m1.x, wy1, m1.z), Vector3(m1.x, wy0, m1.z), n)
+						_add_quad_cw(trim_st, Vector3(m0.x, wy0, m0.z), Vector3(m0.x, wy0, m0.z) + m_off, Vector3(m0.x, wy1, m0.z) + m_off, Vector3(m0.x, wy1, m0.z), -w_dir)
+						_add_quad_cw(trim_st, Vector3(m1.x, wy0, m1.z), Vector3(m1.x, wy1, m1.z), Vector3(m1.x, wy1, m1.z) + m_off, Vector3(m1.x, wy0, m1.z) + m_off, w_dir)
+						# Recessed translucent armored glass pane
+						var g_off := -n * 0.14
+						_add_quad_cw(clerestory_glass_st, Vector3(q0.x, wy0, q0.z) + g_off, Vector3(q0.x, wy1, q0.z) + g_off, Vector3(q1.x, wy1, q1.z) + g_off, Vector3(q1.x, wy0, q1.z) + g_off, n)
+					else:
+						_add_quad_cw(wall_st, wa, wb, wc, wd, n)
 					# Architectural Wall Baseboard Plinth (0.28m tall, 0.09m inset along n)
 					if c.type != CellType.LAVA and (cy - fy) > 1.8:
 						var bh := 0.28
@@ -1810,6 +2651,23 @@ func _extrude_world_geometry() -> void:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 			mi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 			world_root.add_child(mi)
+
+	if clerestory_count[0] > 0:
+		clerestory_glass_st.generate_normals()
+		var g_mesh := clerestory_glass_st.commit()
+		if g_mesh != null and g_mesh.get_surface_count() > 0:
+			var g_mi := MeshInstance3D.new()
+			g_mi.name = "ClerestoryGlass"
+			g_mi.mesh = g_mesh
+			var g_mat := StandardMaterial3D.new()
+			g_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			g_mat.albedo_color = Color(0.68, 0.78, 0.88, 0.13)
+			g_mat.roughness = 0.12
+			g_mat.metallic = 0.18
+			g_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+			g_mi.material_override = g_mat
+			g_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			world_root.add_child(g_mi)
 
 	# Commit world static collision
 	var sb := StaticBody3D.new()
@@ -2539,91 +3397,165 @@ func _spawn_facility_light(pos: Vector3, col: Color, energy: float, lrange: floa
 	_torch_count += 1
 
 
+func _get_sign_font(style: String) -> Font:
+	var key := "crypt" if style == "crypt" else "industrial"
+	if _sign_fonts.has(key):
+		return _sign_fonts[key] as Font
+	var path := "res://assets/fonts/LiberationSerif-Bold.ttf" if key == "crypt" else "res://assets/fonts/LiberationSansNarrow-Bold.ttf"
+	var f: Font = load(path) as Font
+	_sign_fonts[key] = f
+	return f
+
+
+func _get_sign_plate_mat(style: String, band_col: Color) -> StandardMaterial3D:
+	var ckey := "%s_%02x%02x%02x" % [style, int(band_col.r * 255.0), int(band_col.g * 255.0), int(band_col.b * 255.0)]
+	if _sign_plate_mats.has(ckey):
+		return _sign_plate_mats[ckey] as StandardMaterial3D
+
+	var w := 256
+	var h := 96
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = ckey.hash()
+
+	var base_col := Color(0.16, 0.18, 0.19)
+	if style == "foundry":
+		base_col = Color(0.15, 0.13, 0.12)
+	elif style == "crypt":
+		base_col = Color(0.17, 0.16, 0.15)
+	var muted_band := band_col.darkened(0.42).lerp(base_col, 0.25)
+
+	for y in range(h):
+		var edge_y := minf(float(y) / 14.0, float(h - 1 - y) / 14.0)
+		var v_grad := 1.0 - float(y) / float(h) * 0.18
+		for x in range(w):
+			var edge_x := minf(float(x) / 18.0, float(w - 1 - x) / 18.0)
+			var vig := clampf(minf(edge_x, edge_y), 0.0, 1.0)
+			var grain := (rng.randf() - 0.5) * (0.065 if style == "crypt" else 0.042)
+			var streak := sin(float(x) * 0.09 + float(y) * 0.03) * 0.014
+			var col := base_col
+
+			if style == "foundry" and y < 14:
+				# Weathered diagonal industrial hazard stripe along top edge
+				var stripe := int(floor(float(x + y) / 12.0)) % 2 == 0
+				col = Color(0.44, 0.30, 0.10) if stripe else Color(0.09, 0.09, 0.09)
+			elif style == "industrial" and y < 12:
+				# Matte painted industrial header band
+				col = muted_band
+			elif style == "industrial" and (y == 12 or y == h - 6):
+				col = base_col.darkened(0.35)
+			elif style == "crypt" and (x < 6 or x >= w - 6 or y < 6 or y >= h - 6):
+				col = Color(0.11, 0.10, 0.10)
+
+			# Subtle rust / grime patches near edges & corners
+			var grime := (1.0 - vig) * 0.24
+			if style != "crypt":
+				col = col.lerp(Color(0.24, 0.14, 0.09), grime * (0.55 if style == "foundry" else 0.35))
+			else:
+				col = col.lerp(Color(0.09, 0.09, 0.08), grime * 0.55)
+
+			col.r = clampf(col.r * v_grad + grain + streak, 0.02, 0.92)
+			col.g = clampf(col.g * v_grad + grain + streak, 0.02, 0.92)
+			col.b = clampf(col.b * v_grad + grain + streak, 0.02, 0.92)
+			col.a = 1.0
+			img.set_pixel(x, y, col)
+
+	var tex := ImageTexture.create_from_image(img)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = tex
+	mat.metallic = 0.08 if style == "crypt" else (0.52 if style == "foundry" else 0.34)
+	mat.roughness = 0.90 if style == "crypt" else (0.76 if style == "foundry" else 0.68)
+	_sign_plate_mats[ckey] = mat
+	return mat
+
+
 func _spawn_mounted_sign(pos: Vector3, text: String, accent_col: Color, rot_y: float = 0.0,
-		width: float = 1.9, height: float = 0.68, with_posts: bool = false, post_len: float = 0.52) -> Node3D:
+		width: float = 1.9, height: float = 0.68, with_posts: bool = false, post_len: float = 0.52,
+		style: String = "industrial") -> Node3D:
 	var root := Node3D.new()
 	root.position = pos
 	root.rotation.y = rot_y
 	add_child(root)
 
-	# Outer steel frame
+	# Outer weathered steel or chiseled stone bezel frame
 	var frame_mat := StandardMaterial3D.new()
-	frame_mat.albedo_color = Color(0.14, 0.15, 0.17)
-	frame_mat.metallic = 0.72
-	frame_mat.roughness = 0.52
+	if style == "crypt":
+		frame_mat.albedo_color = Color(0.15, 0.14, 0.14)
+		frame_mat.metallic = 0.12
+		frame_mat.roughness = 0.92
+	elif style == "foundry":
+		frame_mat.albedo_color = Color(0.17, 0.14, 0.12)
+		frame_mat.metallic = 0.68
+		frame_mat.roughness = 0.72
+	else:
+		frame_mat.albedo_color = Color(0.18, 0.19, 0.21)
+		frame_mat.metallic = 0.65
+		frame_mat.roughness = 0.60
+
 	var frame := MeshInstance3D.new()
 	var fbox := BoxMesh.new()
-	fbox.size = Vector3(width + 0.08, height + 0.08, 0.036)
+	fbox.size = Vector3(width + 0.09, height + 0.09, 0.034)
 	frame.mesh = fbox
 	frame.material_override = frame_mat
-	frame.position = Vector3(0.0, 0.0, 0.018)
+	frame.position = Vector3(0.0, 0.0, 0.017)
+	frame.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 	root.add_child(frame)
 
-	# Dark weathered enamel backing plate
-	var plate_mat := StandardMaterial3D.new()
-	plate_mat.albedo_color = Color(0.08, 0.09, 0.11)
-	plate_mat.metallic = 0.35
-	plate_mat.roughness = 0.62
+	# Weathered procedural enamel / iron / carved stone backing plate
 	var plate := MeshInstance3D.new()
 	var pbox := BoxMesh.new()
-	pbox.size = Vector3(width, height, 0.026)
+	pbox.size = Vector3(width, height, 0.024)
 	plate.mesh = pbox
-	plate.material_override = plate_mat
-	plate.position = Vector3(0.0, 0.0, 0.038)
+	plate.material_override = _get_sign_plate_mat(style, accent_col)
+	plate.position = Vector3(0.0, 0.0, 0.036)
+	plate.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 	root.add_child(plate)
 
-	# Top & bottom accent trim strips (subtle glow so signage reads through dusk fog)
-	var trim_mat := StandardMaterial3D.new()
-	trim_mat.albedo_color = accent_col.darkened(0.25)
-	trim_mat.emission_enabled = true
-	trim_mat.emission = accent_col
-	trim_mat.emission_energy_multiplier = 0.55
-	trim_mat.roughness = 0.45
-	for sy in [-1.0, 1.0]:
-		var strip := MeshInstance3D.new()
-		var sbox := BoxMesh.new()
-		sbox.size = Vector3(width - 0.06, 0.032, 0.014)
-		strip.mesh = sbox
-		strip.material_override = trim_mat
-		strip.position = Vector3(0.0, sy * (height * 0.5 - 0.032), 0.052)
-		root.add_child(strip)
+	# 4 corner mounting rivets / bolts (for metal plaques)
+	if style != "crypt":
+		var bolt_mesh := CylinderMesh.new()
+		bolt_mesh.top_radius = 0.017
+		bolt_mesh.bottom_radius = 0.017
+		bolt_mesh.height = 0.020
+		for sx in [-1.0, 1.0]:
+			for sy in [-1.0, 1.0]:
+				var bolt := MeshInstance3D.new()
+				bolt.mesh = bolt_mesh
+				bolt.material_override = frame_mat
+				bolt.rotation.x = PI * 0.5
+				bolt.position = Vector3(sx * (width * 0.5 - 0.055), sy * (height * 0.5 - 0.055), 0.048)
+				root.add_child(bolt)
 
-	# 4 corner mounting bolts
-	var bolt_mesh := CylinderMesh.new()
-	bolt_mesh.top_radius = 0.018
-	bolt_mesh.bottom_radius = 0.018
-	bolt_mesh.height = 0.024
-	for sx in [-1.0, 1.0]:
-		for sy in [-1.0, 1.0]:
-			var bolt := MeshInstance3D.new()
-			bolt.mesh = bolt_mesh
-			bolt.material_override = frame_mat
-			bolt.rotation.x = PI * 0.5
-			bolt.position = Vector3(sx * (width * 0.5 - 0.055), sy * (height * 0.5 - 0.055), 0.052)
-			root.add_child(bolt)
-
-	# Optional steel mounting stanchions for equipment-bolted plaques
+	# Optional steel mounting stanchions for freestanding equipment plaques
 	if with_posts:
 		var post_mesh := CylinderMesh.new()
-		post_mesh.top_radius = 0.024
-		post_mesh.bottom_radius = 0.028
+		post_mesh.top_radius = 0.022
+		post_mesh.bottom_radius = 0.026
 		post_mesh.height = post_len
 		for sx in [-1.0, 1.0]:
 			var post := MeshInstance3D.new()
 			post.mesh = post_mesh
 			post.material_override = frame_mat
-			post.position = Vector3(sx * minf(width * 0.34, 0.48), -(height * 0.5 + post_len * 0.5 - 0.03), 0.018)
+			post.position = Vector3(sx * minf(width * 0.34, 0.44), -(height * 0.5 + post_len * 0.5 - 0.03), 0.016)
 			root.add_child(post)
 
-	# Stenciled text printed flush on the sign face
+	# Scene-lit stenciled / chiseled text flush on the plaque face (no unlit neon UI glow)
 	var lbl := Label3D.new()
 	lbl.text = text
-	lbl.position = Vector3(0.0, 0.0, 0.056)
-	lbl.pixel_size = clampf(height * 0.0056, 0.0028, 0.0046)
-	lbl.font_size = 40
-	lbl.outline_size = 6
-	lbl.outline_modulate = Color(0.02, 0.02, 0.03, 0.9)
-	lbl.modulate = accent_col.lerp(Color(0.96, 0.97, 0.98), 0.25)
+	lbl.font = _get_sign_font(style)
+	lbl.position = Vector3(0.0, -0.025 if style != "crypt" else 0.0, 0.051)
+	lbl.pixel_size = clampf(height * 0.0052, 0.0026, 0.0042)
+	lbl.font_size = 38
+	lbl.outline_size = 4
+	lbl.outline_modulate = Color(0.03, 0.03, 0.04, 0.85)
+	if style == "crypt":
+		lbl.modulate = Color(0.76, 0.72, 0.64)
+	elif style == "foundry":
+		lbl.modulate = Color(0.86, 0.80, 0.68)
+	else:
+		lbl.modulate = Color(0.84, 0.83, 0.78)
+	lbl.shaded = true
+	lbl.double_sided = false
 	lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 	root.add_child(lbl)
 	return root
@@ -2796,9 +3728,9 @@ func _dress_facility_level_s0() -> void:
 	_spawn_facility_prop("facility_console", cell_center(21, 36) + Vector3(0.0, 0.0, 0.35), 0.0)
 	# Bolted concrete-wall signs flanking the perimeter roadblock opening (flush on z = 36 wall face)
 	_spawn_mounted_sign(Vector3(16.5 * CELL_SIZE, 2.35, 36.0 * CELL_SIZE + 0.02),
-		"OUTPOST BLACKSPIRE\nPERIMETER CHECKPOINT", Color(1.0, 0.78, 0.42), 0.0, 2.15, 0.76, false)
+		"OUTPOST BLACKSPIRE\nPERIMETER CHECKPOINT", Color(0.45, 0.52, 0.58), 0.0, 2.10, 0.72, false, 0.5, "industrial")
 	_spawn_mounted_sign(Vector3(22.5 * CELL_SIZE, 2.35, 36.0 * CELL_SIZE + 0.02),
-		"AUX POWER OFFLINE\nWEST GENERATOR YARD", Color(1.0, 0.46, 0.28), 0.0, 2.05, 0.72, false)
+		"AUXILIARY POWER\nWEST GENERATOR YARD", Color(0.76, 0.46, 0.20), 0.0, 2.00, 0.70, false, 0.5, "industrial")
 
 	# 2. Sector 1: Outer Compound Yard — cover crates, perimeter signposting & floodlight towers
 	for cp in [
@@ -2810,9 +3742,9 @@ func _dress_facility_level_s0() -> void:
 
 	# Main Blast Gate sign bolted flush to the concrete wall beside the gate & above the lintel
 	_spawn_mounted_sign(Vector3(19.5 * CELL_SIZE, 5.15, 25.0 * CELL_SIZE + 0.02),
-		"MAIN FACILITY GATE\nPOWER + KEYCARD REQUIRED", Color(1.0, 0.38, 0.28), 0.0, 2.65, 0.84, false)
+		"MAIN FACILITY GATE\nAUTHORIZED ACCESS ONLY", Color(0.72, 0.24, 0.18), 0.0, 2.55, 0.80, false, 0.5, "industrial")
 	_spawn_mounted_sign(Vector3(17.5 * CELL_SIZE, 2.15, 25.0 * CELL_SIZE + 0.02),
-		"GATE SEALED\nRESTORE BREAKER", Color(1.0, 0.42, 0.26), 0.0, 1.75, 0.64, false)
+		"GATE INTERLOCK\nAUX POWER REQUIRED", Color(0.72, 0.28, 0.18), 0.0, 1.75, 0.62, false, 0.5, "industrial")
 	_gate_beacon_light = OmniLight3D.new()
 	_gate_beacon_light.position = gate_pos + Vector3(0.0, 3.4, 1.8)
 	_gate_beacon_light.light_color = Color(1.0, 0.22, 0.14)
@@ -2828,9 +3760,9 @@ func _dress_facility_level_s0() -> void:
 	_spawn_facility_prop("supply_crate", cell_center(8, 30), 0.2)
 	_spawn_facility_prop("facility_console", power_switch_pos + Vector3(0.0, 0.0, -0.45), 0.0)
 	_power_switch_node = _spawn_industrial_switch(power_switch_pos + Vector3(0.42, 0.90, -0.26), 0.0, 0.78)
-	# Equipment plaque bolted directly onto the top of the Auxiliary Breaker console
-	_spawn_mounted_sign(power_switch_pos + Vector3(0.0, 1.68, -0.52),
-		"AUX POWER BREAKER\n[E] RESTORE POWER", Color(1.0, 0.36, 0.24), 0.0, 1.48, 0.58, true, 0.42)
+	# Weathered industrial wall plaque mounted flush on the north steel wall behind the generator breaker
+	_spawn_mounted_sign(Vector3(4.5 * CELL_SIZE, 2.35, 21.0 * CELL_SIZE + 0.02),
+		"GENERATOR CONTROL\nAUX POWER BREAKER", Color(0.76, 0.36, 0.18), 0.0, 1.85, 0.64, false, 0.5, "industrial")
 	_power_beacon_light = OmniLight3D.new()
 	_power_beacon_light.position = power_switch_pos + Vector3(0.0, 2.2, 0.2)
 	_power_beacon_light.light_color = Color(1.0, 0.22, 0.14)
@@ -2850,11 +3782,9 @@ func _dress_facility_level_s0() -> void:
 	_spawn_facility_prop("facility_console", key_pos + Vector3(0.0, 0.0, -0.55), 0.0)
 	_spawn_facility_prop("comm_terminal", cell_center(35, 29), -PI * 0.5)
 	_spawn_facility_prop("lab_workstation", cell_center(32, 31), PI)
-	_spawn_mounted_sign(key_pos + Vector3(0.0, 1.62, -0.62),
-		"PERIMETER KEYCARD", Color(1.0, 0.86, 0.32), 0.0, 1.38, 0.44, true, 0.38)
 	# Flush on the exterior West concrete wall of the Guardhouse beside the powered shutter
 	_spawn_mounted_sign(Vector3(29.0 * CELL_SIZE - 0.02, 2.25, 31.5 * CELL_SIZE),
-		"EAST GUARDHOUSE\nPOWERED SHUTTER", Color(0.95, 0.72, 0.34), -PI * 0.5, 1.95, 0.70, false)
+		"EAST GUARDHOUSE\nSECURITY SHUTTER", Color(0.66, 0.48, 0.22), -PI * 0.5, 1.90, 0.66, false, 0.5, "industrial")
 
 	# 6. Sector 6: Entry Airlock — inner console & wall-mounted transition sign into S1 Outpost Blackspire
 	_spawn_facility_prop("facility_console", exit_pos + Vector3(0.0, 0.0, -0.45), 0.0)
@@ -2862,7 +3792,7 @@ func _dress_facility_level_s0() -> void:
 	_spawn_facility_prop("wall_monitor_bank", exit_pos + Vector3(-3.0, 0.0, -0.2), PI * 0.15)
 	_spawn_facility_prop("comm_terminal", exit_pos + Vector3(3.0, 0.0, -0.2), -PI * 0.15)
 	_spawn_mounted_sign(Vector3(19.5 * CELL_SIZE, 2.55, 13.0 * CELL_SIZE + 0.02),
-		"INNER AIRLOCK — OUTPOST BLACKSPIRE\n[E] ENTER FACILITY", Color(0.32, 1.0, 0.58), 0.0, 2.55, 0.76, false)
+		"AIRLOCK CONTROL\nOUTPOST BLACKSPIRE", Color(0.28, 0.62, 0.48), 0.0, 2.35, 0.72, false, 0.5, "industrial")
 	var airlock_light := OmniLight3D.new()
 	airlock_light.position = exit_pos + Vector3(0.0, 2.5, 0.3)
 	airlock_light.light_color = Color(0.28, 1.0, 0.56)
@@ -2912,7 +3842,7 @@ func _dress_facility_level_0() -> void:
 	_spawn_facility_prop("comm_terminal", cell_center(6, 33) + Vector3(0.0, 0.0, 0.45), 0.0)
 	_spawn_facility_prop("comm_terminal", cell_center(11, 33) + Vector3(0.0, 0.0, 0.45), 0.0)
 	_spawn_mounted_sign(Vector3(9.0 * CELL_SIZE, 4.45, 33.0 * CELL_SIZE + 0.02),
-		"OUTPOST BLACKSPIRE\nSECTOR A — SECURITY CHECKPOINT", Color(0.92, 0.96, 1.0), 0.0, 2.75, 0.82, false)
+		"OUTPOST BLACKSPIRE\nSECTOR A — CHECKPOINT", Color(0.45, 0.54, 0.62), 0.0, 2.65, 0.78, false, 0.5, "industrial")
 
 	# 2. Sector 1: Security Checkpoint — consoles, monitor banks & "SECURITY // IN CASE OF EMERGENCY" Revolver Box
 	_spawn_facility_prop("facility_console", cell_center(5, 28), 0.4)
@@ -2922,8 +3852,8 @@ func _dress_facility_level_0() -> void:
 	_spawn_facility_prop("comm_terminal", cell_center(5, 22), 0.2)
 	_spawn_facility_prop("comm_terminal", cell_center(12, 22), -0.2)
 	_spawn_model("emergency_case", emergency_case_pos + Vector3(0, 0, -0.18), 0.0)
-	_spawn_mounted_sign(emergency_case_pos + Vector3(0, 1.62, -0.22),
-		"SECURITY\nIN CASE OF EMERGENCY", Color(1.0, 0.34, 0.26), 0.0, 1.32, 0.52, true, 0.38)
+	_spawn_mounted_sign(emergency_case_pos + Vector3(0, 1.56, -0.22),
+		"SECURITY SIDEARM\nEMERGENCY USE ONLY", Color(0.72, 0.22, 0.18), 0.0, 1.24, 0.46, true, 0.34, "industrial")
 
 	# 3. Sector 2: Research Wing — central Holo-Table, Cryo Containment Pods, Lab Workstations & Server Racks
 	for rx in [4, 5, 12, 13]:
@@ -2947,8 +3877,6 @@ func _dress_facility_level_0() -> void:
 	_spawn_facility_prop("lab_workstation", cell_center(28, 16), -PI * 0.5)
 	_spawn_facility_prop("facility_console", key_pos + Vector3(0, 0, -0.55), 0.0)
 	_spawn_facility_prop("comm_terminal", cell_center(28, 13), -PI * 0.5)
-	_spawn_mounted_sign(key_pos + Vector3(0, 1.62, -0.62),
-		"SECURITY KEYCARD", Color(1.0, 0.86, 0.32), 0.0, 1.32, 0.44, true, 0.38)
 
 	# 5. Sector 4: Power Substation — Power Generators, Server Banks & Crates near the rock breach
 	_spawn_facility_prop("server_rack", cell_center(20, 23), PI * 0.5)
@@ -2963,8 +3891,9 @@ func _dress_facility_level_0() -> void:
 	_exit_switch_node = _spawn_industrial_switch(exit_pos + Vector3(-0.42, 0.90, 0.16), PI, 0.78)
 	_spawn_facility_prop("wall_monitor_bank", exit_pos + Vector3(-3.2, 0.0, 0.2), PI * 0.85)
 	_spawn_facility_prop("comm_terminal", exit_pos + Vector3(3.0, 0.0, 0.2), -PI * 0.85)
-	_spawn_mounted_sign(exit_pos + Vector3(0, 1.72, 0.42),
-		"EXCAVATION LIFT — SUB-LEVEL 1\n[E] DESCEND", Color(0.32, 1.0, 0.58), PI, 2.15, 0.68, true, 0.44)
+	# Mounted flush on the south shaft wall directly behind the Excavation Lift console
+	_spawn_mounted_sign(Vector3(24.5 * CELL_SIZE, 2.45, 42.0 * CELL_SIZE - 0.02),
+		"ELEVATOR CONTROL\nSUB-LEVEL 1 LIFT", Color(0.28, 0.62, 0.48), PI, 2.25, 0.70, false, 0.5, "industrial")
 	var lift_light := OmniLight3D.new()
 	lift_light.position = exit_pos + Vector3(0, 2.4, -0.3)
 	lift_light.light_color = Color(0.28, 1.0, 0.56)
@@ -3037,9 +3966,44 @@ func try_interact(pos: Vector3, has_key: bool = true) -> String:
 		if pos.distance_to(term.pos) < 3.8:
 			term.read = true
 			return String(term.log_text)
+	# Check Crucible Foundry Override Switches (vault unlocks + repeatable Smelter Purge)
+	for sw in crucible_switches:
+		if not bool(sw.activated) and pos.distance_to(sw.pos) < 3.8:
+			sw.activated = true
+			_flip_industrial_switch(sw.switch_node)
+			var bl: OmniLight3D = sw.beacon_light
+			if bl and is_instance_valid(bl):
+				bl.light_color = Color(0.24, 1.0, 0.52)
+				bl.light_energy = 4.2
+			var target_id := String(sw.id)
+			if target_id == "smelter_purge":
+				return "SMELTER_PURGE_ACTIVATED"
+			for d in custom_doors:
+				if String(d.get("locked_by_switch", "")) == target_id and not bool(d.is_open):
+					d.is_open = true
+					_open_door_cells[int(d.cidx)] = true
+					if d.col and is_instance_valid(d.col):
+						d.col.queue_free()
+						d.col = null
+					var dnode_sw: Node3D = d.node
+					if dnode_sw and is_instance_valid(dnode_sw):
+						var tw_sw := create_tween()
+						tw_sw.tween_property(dnode_sw, "position:y", dnode_sw.position.y + float(d.door_h) - 0.15, 0.85).set_trans(Tween.TRANS_SINE)
+			var vpos: Vector3 = sw.get("vault_light_pos", Vector3.ZERO)
+			if vpos != Vector3.ZERO:
+				var vlt := OmniLight3D.new()
+				vlt.light_color = sw.get("vault_light_color", Color(1.0, 0.72, 0.28))
+				vlt.light_energy = 3.6
+				vlt.omni_range = 11.5
+				vlt.position = vpos
+				add_child(vlt)
+			return String(sw.unlock_msg)
 	# Check standard interactive doors first
 	for d in custom_doors:
 		if not bool(d.is_open) and pos.distance_to(d.pos) < 3.5:
+			var lock_sw := String(d.get("locked_by_switch", ""))
+			if not lock_sw.is_empty():
+				return "VAULT SEALED — %s!" % String(d.get("locked_hint", "FIND OVERRIDE SWITCH"))
 			if bool(d.get("requires_power", false)) and not power_restored:
 				return "SECURITY SHUTTER UNPOWERED — RESTORE GENERATOR BREAKER IN WEST YARD"
 			d.is_open = true
@@ -3157,6 +4121,7 @@ func _dress_hellscape_and_signposting() -> void:
 			_dread_prop_count += 1
 			_stamp_env_decal(airlock_fallen, Vector3.UP, DecalLibrary.Kind.DRIED_BLOOD, 1.55, 0.0, 1.8, 0.82)
 		_apply_facility_aging_pass()
+		_sprinkle_fallen_skeletons(8)
 		return
 
 	var hell_tier := current_level - 1 # 0..4 (L1..L5)
@@ -3259,6 +4224,7 @@ func _dress_hellscape_and_signposting() -> void:
 				_spawn_model("ritual_altar", throne_altar, 0.0, Vector3(1.25, 1.25, 1.25))
 				_spawn_model("dungeon_candle", throne_altar + Vector3(0.0, 1.60, -0.42), 0.0)
 				_dread_prop_count += 1
+	_sprinkle_fallen_skeletons(8)
 
 
 func _furnace_vents_to_arr() -> Array:
@@ -3406,6 +4372,9 @@ func build_from_dict(data: Dictionary, editor_mode: bool = false) -> void:
 	jump_pads.clear()
 	custom_lights.clear()
 	custom_props.clear()
+	crucible_switches.clear()
+	crucible_powerup_spawns.clear()
+	sleeper_corpse_candidates.clear()
 	custom_doors.clear()
 	_open_door_cells.clear()
 	boss_info = {}
@@ -3712,6 +4681,32 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 		_exit_beacon_light.light_energy = 2.6
 		_exit_beacon_light.omni_range = 7.5
 		add_child(_exit_beacon_light)
+
+		# Diegetic wall plaque near exit switch (or compact pedestal plaque if freestanding)
+		var is_fac := is_facility_theme()
+		var sign_style := "industrial" if is_fac else "crypt"
+		var sign_text := "ELEVATOR CONTROL\nDESCENT LIFT" if is_fac else "SANCTUM SEAL\nEXIT MECHANISM"
+		var sign_col := Color(0.28, 0.62, 0.48) if is_fac else Color(0.45, 0.42, 0.38)
+		var egx := int(floor(exit_pos.x / CELL_SIZE))
+		var egz := int(floor(exit_pos.z / CELL_SIZE))
+		var wall_mounted := false
+		for dir_info in [
+			[0, -1, Vector3(0.0, 0.0, -(CELL_SIZE * 0.5 - 0.02)), 0.0],
+			[0,  1, Vector3(0.0, 0.0,  (CELL_SIZE * 0.5 - 0.02)), PI],
+			[-1, 0, Vector3(-(CELL_SIZE * 0.5 - 0.02), 0.0, 0.0), PI * 0.5],
+			[ 1, 0, Vector3( (CELL_SIZE * 0.5 - 0.02), 0.0, 0.0), -PI * 0.5],
+		]:
+			var nx: int = egx + int(dir_info[0])
+			var nz: int = egz + int(dir_info[1])
+			if nx >= 0 and nx < GRID_W and nz >= 0 and nz < GRID_H:
+				if int(cells[_idx(nx, nz)].type) == CellType.SOLID:
+					var wpos := Vector3((float(egx) + 0.5) * CELL_SIZE, exit_pos.y + 2.25, (float(egz) + 0.5) * CELL_SIZE) + (dir_info[2] as Vector3)
+					_spawn_mounted_sign(wpos, sign_text, sign_col, float(dir_info[3]), 1.85, 0.62, false, 0.4, sign_style)
+					wall_mounted = true
+					break
+		if not wall_mounted:
+			_spawn_mounted_sign(Vector3(exit_pos.x, exit_pos.y + 1.62, exit_pos.z - 0.28),
+				sign_text, sign_col, 0.0, 1.32, 0.46, true, 0.36, sign_style)
 
 	if is_facility_theme():
 		_apply_facility_aging_pass()

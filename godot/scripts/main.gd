@@ -157,6 +157,8 @@ func _ready() -> void:
 		get_tree().paused = false
 		get_tree().reload_current_scene()
 	)
+	menu.save_slot_requested.connect(_on_save_slot_requested)
+	menu.load_slot_requested.connect(_on_load_slot_requested)
 	menu.settings_changed.connect(_apply_graphics_settings)
 	add_child(menu)
 
@@ -165,6 +167,7 @@ func _ready() -> void:
 	transition_ui.ambient_audio = audio
 	transition_ui.proceed_to_next_level.connect(func():
 		MenuUI.save_carry_state(player)
+		SaveManager.save_slot("autosave", player, MenuUI.floor_depth + 1)
 		MenuUI.floor_depth += 1
 		get_tree().paused = false
 		get_tree().reload_current_scene()
@@ -188,6 +191,7 @@ func _ready() -> void:
 	player.weapon_alt_fired.connect(combat.handle_player_alt_fire)
 	player.parry_landed.connect(func():
 		hud.show_banner("IRON PARRY! (+12 ARMOR)", 1.35)
+		hud.show_subtitle("SFX", "Metallic Iron Parry! (+12 Armor)", 1.8)
 		hud.trigger_parry_flash()
 	)
 	player.stats_changed.connect(hud.refresh_stats)
@@ -204,7 +208,12 @@ func _ready() -> void:
 			player.add_momentum(6.0)
 	)
 
-	encounter.banner_requested.connect(hud.show_banner)
+	encounter.banner_requested.connect(func(msg: String, dur: float = 2.8):
+		hud.show_banner(msg, dur)
+		var up := msg.to_upper()
+		if up.contains("PHASE") or up.contains("BOSS") or up.contains("MALAKOR") or up.contains("IGNIS") or up.contains("VORGATH") or up.contains("KROVATH") or up.contains("VAZKYRN") or up.contains("WAVE") or up.contains("UNSEAL") or up.contains("ROAR"):
+			hud.show_subtitle("COMBAT", msg, maxf(dur, 3.0))
+	)
 	encounter.boss_hp_updated.connect(hud.update_boss_bar)
 	encounter.kill_count_changed.connect(hud.set_kill_count)
 	encounter.victory_achieved.connect(_on_victory)
@@ -228,6 +237,69 @@ func _ready() -> void:
 		hud.show_banner("LEVEL %d / 5 — %s" % [MenuUI.floor_depth, dungeon.get_level_title().to_upper()], 3.4)
 
 
+static func _load_sky_texture(res_path: String) -> Texture2D:
+	if ResourceLoader.exists(res_path):
+		var res := load(res_path)
+		if res is Texture2D:
+			return res
+	var abs_path := ProjectSettings.globalize_path(res_path)
+	if FileAccess.file_exists(abs_path):
+		var img := Image.load_from_file(abs_path)
+		if img != null and not img.is_empty():
+			img.generate_mipmaps()
+			return ImageTexture.create_from_image(img)
+	return null
+
+
+static func _build_skydome(tex_path: String, sky_tint: Color, zenith_col: Color, ground_col: Color, energy: float, drift: float = 0.0032) -> Sky:
+	var tex := _load_sky_texture(tex_path)
+	var sky := Sky.new()
+	if tex == null:
+		var fallback := ProceduralSkyMaterial.new()
+		fallback.sky_top_color = zenith_col
+		fallback.sky_horizon_color = sky_tint * 0.35
+		fallback.ground_bottom_color = ground_col
+		fallback.ground_horizon_color = ground_col.lerp(zenith_col, 0.4)
+		sky.sky_material = fallback
+		return sky
+	var sh := Shader.new()
+	sh.code = """
+shader_type sky;
+uniform sampler2D sky_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform vec3 sky_tint : source_color = vec3(1.0);
+uniform vec3 zenith_color : source_color = vec3(0.03, 0.03, 0.05);
+uniform vec3 ground_color : source_color = vec3(0.02, 0.02, 0.03);
+uniform float sky_energy = 0.78;
+uniform float drift_speed = 0.0032;
+uniform float elev_scale = 1.12;
+
+void sky() {
+	vec3 dir = normalize(EYEDIR);
+	float az = atan(dir.x, -dir.z) / (2.0 * PI) + 0.5;
+	float u = fract(az + TIME * drift_speed);
+	float elev = clamp(asin(clamp(dir.y, -1.0, 1.0)) / (PI * 0.5), 0.0, 1.0);
+	float v = clamp(1.0 - pow(elev, 0.82) * elev_scale, 0.02, 0.98);
+	vec3 tex_col = texture(sky_tex, vec2(u, v)).rgb * sky_tint;
+	float zenith_blend = smoothstep(0.74, 0.98, elev);
+	vec3 upper = mix(tex_col, zenith_color, zenith_blend * 0.75);
+	float below = smoothstep(-0.02, -0.22, dir.y);
+	vec3 col = mix(upper, ground_color, below);
+	COLOR = col * sky_energy;
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	sm.set_shader_parameter("sky_tex", tex)
+	sm.set_shader_parameter("sky_tint", sky_tint)
+	sm.set_shader_parameter("zenith_color", zenith_col)
+	sm.set_shader_parameter("ground_color", ground_col)
+	sm.set_shader_parameter("sky_energy", energy)
+	sm.set_shader_parameter("drift_speed", drift)
+	sm.set_shader_parameter("elev_scale", 1.12)
+	sky.sky_material = sm
+	return sky
+
+
 func _setup_world_environment() -> void:
 	var we := WorldEnvironment.new()
 	_world_env = we
@@ -238,27 +310,26 @@ func _setup_world_environment() -> void:
 	_env_is_facility = is_fac
 	_env_is_dusk = is_dusk_storm
 	if is_fac and is_dusk_storm:
-		# S0: Stormy Dusk exterior atmosphere — bruised twilight sky, heavy drifting fog, bright floodlight beams
-		var sky_mat := ProceduralSkyMaterial.new()
-		sky_mat.sky_top_color = Color(0.045, 0.055, 0.105)
-		sky_mat.sky_horizon_color = Color(0.24, 0.19, 0.24)
-		sky_mat.ground_bottom_color = Color(0.04, 0.045, 0.06)
-		sky_mat.ground_horizon_color = Color(0.14, 0.14, 0.18)
-		sky_mat.sun_angle_max = 18.0
-		var sky := Sky.new()
-		sky.sky_material = sky_mat
+		# S0: Stormy Dusk exterior atmosphere — purplish cosmic rift skydome, heavy drifting fog, bright floodlight beams
 		env.background_mode = Environment.BG_SKY
-		env.sky = sky
+		env.sky = _build_skydome(
+			"res://assets/textures/sky/sky_s0_purple_rift.png",
+			Color(0.92, 0.84, 1.0),
+			Color(0.04, 0.03, 0.075),
+			Color(0.03, 0.028, 0.045),
+			0.82,
+			0.0028
+		)
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color(0.24, 0.27, 0.36)
-		env.ambient_light_energy = 0.20
+		env.ambient_light_color = Color(0.28, 0.25, 0.38)
+		env.ambient_light_energy = 0.22
 		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 		env.tonemap_exposure = 0.96
 		env.tonemap_white = 5.5
 		env.adjustment_enabled = true
 		env.adjustment_brightness = 0.96
 		env.adjustment_contrast = 1.04
-		env.adjustment_saturation = 0.88
+		env.adjustment_saturation = 0.92
 		env.ssao_enabled = true
 		env.ssao_radius = 1.4
 		env.ssao_intensity = 1.75
@@ -268,9 +339,9 @@ func _setup_world_environment() -> void:
 		env.glow_bloom = 0.10
 		env.glow_hdr_threshold = 1.15
 		env.volumetric_fog_enabled = true
-		env.volumetric_fog_density = 0.022
-		env.volumetric_fog_albedo = Color(0.28, 0.31, 0.38)
-		env.volumetric_fog_emission = Color(0.012, 0.014, 0.022)
+		env.volumetric_fog_density = 0.020
+		env.volumetric_fog_albedo = Color(0.30, 0.26, 0.38)
+		env.volumetric_fog_emission = Color(0.014, 0.010, 0.024)
 		env.volumetric_fog_anisotropy = 0.62
 		env.volumetric_fog_length = 48.0
 		we.environment = env
@@ -278,8 +349,8 @@ func _setup_world_environment() -> void:
 		_apply_graphics_settings()
 
 		var dusk_sun := DirectionalLight3D.new()
-		dusk_sun.light_color = Color(0.58, 0.64, 0.82)
-		dusk_sun.light_energy = 0.34
+		dusk_sun.light_color = Color(0.66, 0.60, 0.86)
+		dusk_sun.light_energy = 0.38
 		dusk_sun.shadow_enabled = true
 		dusk_sun.shadow_opacity = 0.88
 		dusk_sun.rotation_degrees = Vector3(-22.0, -38.0, 0.0)
@@ -287,50 +358,88 @@ func _setup_world_environment() -> void:
 		_dusk_sun = dusk_sun
 		return
 	if is_fac:
-		# Grounded overcast industrial daylight sky + balanced directional sun for surface facility levels
-		var sky_mat := ProceduralSkyMaterial.new()
-		sky_mat.sky_top_color = Color(0.24, 0.30, 0.38)
-		sky_mat.sky_horizon_color = Color(0.48, 0.52, 0.56)
-		sky_mat.ground_bottom_color = Color(0.14, 0.15, 0.16)
-		sky_mat.ground_horizon_color = Color(0.38, 0.41, 0.44)
-		sky_mat.sun_angle_max = 22.0
-		var sky := Sky.new()
-		sky.sky_material = sky_mat
+		# Per-level dark atmospheric skydomes for Surface Outpost levels S1-S4
+		var fac_depth := MenuUI.floor_depth if MenuUI.custom_level_data.is_empty() else -3
+		var sky_tex := "res://assets/textures/sky/sky_s1_storm_night.png"
+		var sky_tint := Color(0.88, 0.92, 0.98)
+		var sky_zenith := Color(0.035, 0.045, 0.065)
+		var sky_ground := Color(0.03, 0.035, 0.045)
+		var sky_energy := 0.72
+		var amb_col := Color(0.46, 0.50, 0.58)
+		var fog_col := Color(0.42, 0.46, 0.52)
+		var fog_em := Color(0.006, 0.008, 0.012)
+		var sun_col := Color(0.72, 0.78, 0.88)
+		var sun_energy := 0.68
+		match fac_depth:
+			-2: # S2: Relay Station Delta — moody amber/ochre industrial storm
+				sky_tex = "res://assets/textures/sky/sky_s2_amber_haze.png"
+				sky_tint = Color(1.0, 0.90, 0.76)
+				sky_zenith = Color(0.06, 0.04, 0.025)
+				sky_ground = Color(0.045, 0.032, 0.02)
+				sky_energy = 0.78
+				amb_col = Color(0.54, 0.46, 0.36)
+				fog_col = Color(0.54, 0.44, 0.34)
+				fog_em = Color(0.014, 0.010, 0.005)
+				sun_col = Color(0.94, 0.76, 0.54)
+				sun_energy = 0.74
+			-1: # S3: Cryo-Research Wing — brooding cold steel-blue storm clouds
+				sky_tex = "res://assets/textures/sky/sky_s3_cryo_storm.png"
+				sky_tint = Color(0.84, 0.94, 1.0)
+				sky_zenith = Color(0.025, 0.045, 0.075)
+				sky_ground = Color(0.025, 0.038, 0.055)
+				sky_energy = 0.78
+				amb_col = Color(0.42, 0.52, 0.64)
+				fog_col = Color(0.40, 0.50, 0.60)
+				fog_em = Color(0.006, 0.012, 0.018)
+				sun_col = Color(0.70, 0.84, 0.98)
+				sun_energy = 0.70
+			0: # S4: Excavation Power Core — ominous burnt-orange / crimson breach clouds
+				sky_tex = "res://assets/textures/sky/sky_s4_ember_breach.png"
+				sky_tint = Color(1.0, 0.86, 0.74)
+				sky_zenith = Color(0.075, 0.025, 0.015)
+				sky_ground = Color(0.05, 0.02, 0.014)
+				sky_energy = 0.82
+				amb_col = Color(0.56, 0.38, 0.30)
+				fog_col = Color(0.56, 0.34, 0.24)
+				fog_em = Color(0.020, 0.008, 0.004)
+				sun_col = Color(0.98, 0.62, 0.38)
+				sun_energy = 0.78
+
 		env.background_mode = Environment.BG_SKY
-		env.sky = sky
+		env.sky = _build_skydome(sky_tex, sky_tint, sky_zenith, sky_ground, sky_energy, 0.0034)
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color(0.56, 0.59, 0.63)
-		env.ambient_light_energy = 0.28
+		env.ambient_light_color = amb_col
+		env.ambient_light_energy = 0.26
 		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-		env.tonemap_exposure = 0.90
+		env.tonemap_exposure = 0.92
 		env.tonemap_white = 6.0
 		env.adjustment_enabled = true
 		env.adjustment_brightness = 0.98
-		env.adjustment_contrast = 0.95
-		env.adjustment_saturation = 0.90
+		env.adjustment_contrast = 0.98
+		env.adjustment_saturation = 0.94
 		env.ssao_enabled = true
 		env.ssao_radius = 1.35
 		env.ssao_intensity = 1.65
 		env.glow_enabled = true
-		env.glow_intensity = 0.28
-		env.glow_strength = 0.55
-		env.glow_bloom = 0.04
-		env.glow_hdr_threshold = 1.35
+		env.glow_intensity = 0.32
+		env.glow_strength = 0.58
+		env.glow_bloom = 0.06
+		env.glow_hdr_threshold = 1.28
 		env.volumetric_fog_enabled = true
-		env.volumetric_fog_density = 0.0022
-		env.volumetric_fog_albedo = Color(0.58, 0.61, 0.64)
-		env.volumetric_fog_emission = Color(0.006, 0.008, 0.010)
+		env.volumetric_fog_density = 0.0030
+		env.volumetric_fog_albedo = fog_col
+		env.volumetric_fog_emission = fog_em
 		env.volumetric_fog_length = 72.0
 		we.environment = env
 		add_child(we)
 		_apply_graphics_settings()
 
 		var sun := DirectionalLight3D.new()
-		sun.light_color = Color(0.95, 0.92, 0.87)
-		sun.light_energy = 1.05
+		sun.light_color = sun_col
+		sun.light_energy = sun_energy
 		sun.shadow_enabled = true
-		sun.shadow_opacity = 0.85
-		sun.rotation_degrees = Vector3(-52.0, -32.0, 0.0)
+		sun.shadow_opacity = 0.86
+		sun.rotation_degrees = Vector3(-48.0, -32.0, 0.0)
 		add_child(sun)
 		return
 
@@ -436,18 +545,40 @@ func _on_interact(p_pos: Vector3) -> void:
 			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 		_on_victory()
 		return
+	if res == "SMELTER_PURGE_ACTIVATED":
+		var pit_pos := dungeon.cell_center(23, 23) + Vector3(0.0, 1.4, 0.0)
+		if combat:
+			combat.spawn_explosion(pit_pos, 24.0, 165.0, true)
+			combat.spawn_spark_burst(pit_pos, Vector3.UP, Color(1.0, 0.45, 0.12), 36, 0.85)
+		if player:
+			player.add_screen_shake(0.55)
+		if combat_audio:
+			combat_audio.play_2d("mortar_explode", 0.08, 2.0)
+		if encounter:
+			encounter._spawn_pickup(PickupItem.Kind.AMMO, dungeon.cell_center(23, 20))
+			encounter._spawn_pickup(PickupItem.Kind.HEALTH, dungeon.cell_center(23, 26))
+		hud.show_banner("SMELTER FURNACE PURGE FIRED! — CENTRAL FLOOR INCINERATED!", 3.6)
+		hud.show_subtitle("COMBAT", "SMELTER PURGE FIRED — RE-ARMS IN 2 WAVES", 3.2)
+		return
 	if not res.is_empty():
 		hud.show_banner(res, 3.0)
 		if res.contains("LOCKED") or res.contains("SEALED") or res.contains("UNPOWERED"):
+			hud.show_subtitle("SFX", res, 2.6)
 			if combat_audio:
 				combat_audio.play_2d("gate_locked", 0.06, -2.0)
 		elif res.contains("POWER RESTORED"):
+			hud.show_subtitle("SFX", "Auxiliary power restored — heavy blast doors unlocked.", 3.2)
 			if combat_audio:
 				combat_audio.play_2d("key_chime", 0.04, -1.0)
 			if audio:
 				audio.play_stone_grind()
-		elif audio:
-			audio.play_stone_grind()
+		else:
+			if res.contains("TERMINAL") or res.contains("LOG") or res.contains("BLACKSPIRE"):
+				hud.show_subtitle("TERMINAL", res, 4.2)
+			elif res.contains("SECRET"):
+				hud.show_subtitle("SFX", "Ancient stone secret wall grinds open.", 2.6)
+			if audio:
+				audio.play_stone_grind()
 
 
 func _on_player_died() -> void:
@@ -472,6 +603,7 @@ func _on_victory() -> void:
 		"par_sec": par_s,
 		"rank": hud.compute_level_rank(encounter.kills, encounter.total_enemies, dungeon.secret_open) if hud else "A",
 	}
+	SaveManager.record_level_result(MenuUI.floor_depth, String(stats.rank), float(stats.elapsed))
 	if hud:
 		hud.visible = false
 	if MenuUI.floor_depth >= MenuUI.MAX_LEVELS:
@@ -562,16 +694,67 @@ func _show_screenshot_toast(msg: String) -> void:
 	tw.tween_callback(layer.queue_free)
 
 
+func _notification(what: int) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		if MenuUI.mute_on_focus_loss:
+			AudioServer.set_bus_mute(0, true)
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		AudioServer.set_bus_mute(0, false)
+
+
+func _on_save_slot_requested(slot_id: String) -> void:
+	if MenuUI.crucible_mode or not MenuUI.custom_level_data.is_empty():
+		if hud:
+			hud.show_banner("SAVES ONLY AVAILABLE IN CAMPAIGN MODE", 2.4)
+		return
+	if SaveManager.save_slot(slot_id, player):
+		if menu:
+			menu.refresh_save_slots()
+		if hud:
+			hud.show_banner("CAMPAIGN SAVED — %s" % slot_id.to_upper().replace("_", " "), 2.2)
+			hud.show_subtitle("SAVE", "Campaign saved to %s." % slot_id.replace("_", " ").capitalize(), 2.2)
+
+
+func _on_load_slot_requested(slot_id: String) -> void:
+	var data := SaveManager.load_slot(slot_id)
+	if data.is_empty():
+		if hud:
+			hud.show_banner("SAVE SLOT EMPTY", 2.0)
+		return
+	if SaveManager.apply_save_data(data):
+		get_tree().paused = false
+		get_tree().reload_current_scene()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if _editor_active or player == null:
 		return
 	if transition_ui and transition_ui.is_active():
 		return
+	if event is InputEventJoypadButton and event.pressed and (event as InputEventJoypadButton).button_index == JOY_BUTTON_START:
+		if not player.is_dead and not player.victory:
+			if menu.is_menu_open:
+				menu.close_menu()
+			else:
+				menu.open_pause()
+			return
 	if event is InputEventKey and event.pressed:
 		if event.keycode == KEY_F5 and MenuUI.return_to_editor:
 			MenuUI.launch_editor_on_load = true
 			get_tree().paused = false
 			get_tree().reload_current_scene()
+			return
+		if event.keycode == KEY_F6 and not menu.is_menu_open and not player.is_dead and not player.victory:
+			_on_save_slot_requested("slot_1")
+			return
+		if event.keycode == KEY_F9 and not menu.is_menu_open:
+			var latest := SaveManager.get_latest_slot_id()
+			if not latest.is_empty():
+				_on_load_slot_requested(latest)
+			elif hud:
+				hud.show_banner("NO SAVED CAMPAIGN FOUND", 2.2)
 			return
 		if event.keycode == KEY_ESCAPE and not player.is_dead and not player.victory:
 			if menu.is_menu_open:
@@ -763,7 +946,11 @@ func _process(delta: float) -> void:
 				tw.tween_property(_dusk_sun, "light_energy", 1.85, 0.05)
 				tw.tween_property(_dusk_sun, "light_energy", 0.34, 0.35)
 				if combat_audio:
-					tw.tween_callback(func(): combat_audio.play_2d("storm_thunder", 0.08, -4.5))
+					tw.tween_callback(func():
+						combat_audio.play_2d("storm_thunder", 0.08, -4.5)
+						if hud and not get_tree().paused:
+							hud.show_subtitle("SFX", "Distant storm thunder rolls overhead", 2.4)
+					)
 		else:
 			_weather_particles.global_position = ref_p + Vector3(0.0, 2.2, 0.0)
 	if get_tree().paused:
@@ -776,6 +963,7 @@ func _process(delta: float) -> void:
 		if dungeon.is_facility_theme() and sec == "Security Checkpoint" and not _shown_facility_log:
 			_shown_facility_log = true
 			hud.show_banner("SECURITY LOG: CONTAINMENT FAILURE IN SUB-LEVEL B — ARM YOURSELF & REACH THE LIFT", 4.2)
+			hud.show_subtitle("BLACKSPIRE PA", "Containment failure in Sub-Level B — arm yourself and reach the lift.", 4.4)
 		elif hud._banner_timer <= 0.0:
 			hud.show_banner(sec.to_upper(), 2.0)
 

@@ -191,6 +191,19 @@ func _verify_level_node(main_node: Node, lvl: int) -> void:
 		boss.break_guard()
 		if not _assert(not boss.guard_active and boss.state == EnemyBase.State.STAGGER, "Mace/Mortar guard_break should stagger Catacomb Warden"):
 			return
+	if lvl == 4:
+		if not _assert(boss.is_ophanim and boss.display_name.contains("Ophanim"), "Level 4 boss must be Ophanim, the All-Seeing"):
+			return
+		var hp_before := boss.hp
+		var iris_p := boss._get_head_world_pos()
+		# Outer ring shot (1.3m off-center from iris) must deflect for 0 damage
+		boss.take_damage(40.0, Vector3.FORWARD * 5.0, iris_p + Vector3(1.3, 0.4, 0.0))
+		if not _assert(is_equal_approx(boss.hp, hp_before), "Ophanim outer rings must deflect non-iris hits!"):
+			return
+		# Direct iris strike must deal damage
+		boss.take_damage(40.0, Vector3.FORWARD * 5.0, iris_p)
+		if not _assert(boss.hp < hp_before, "Ophanim direct iris strike must deal damage!"):
+			return
 	if lvl == 5:
 		if not _assert(boss.archetype == EnemyBase.Archetype.ASHEN_OVERLORD, "Level 5 boss must be ASHEN_OVERLORD"):
 			return

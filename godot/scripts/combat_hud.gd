@@ -16,6 +16,9 @@ var _font_mono: Font
 var _slot_pills: Array[PanelContainer] = []
 var _slot_pill_lbls: Array[Label] = []
 var _interact_label: Label
+var _subtitle_panel: PanelContainer
+var _subtitle_label: Label
+var _subtitle_timer: float = 0.0
 var _debug_label: Label
 var _hp_trail_bar: ProgressBar
 var _hp_bar: ProgressBar
@@ -74,85 +77,86 @@ class CrosshairDraw extends Control:
 		var bloom: float = p.get_bloom_amount() if p else 0.0
 		var ads: float = p.get_ads_blend() if p else 0.0
 		var parrying: bool = p.is_parrying() if p else false
-		var col := Color(0.96, 0.91, 0.78, 0.88).lerp(Color(1.0, 0.95, 0.72, 0.96), ads)
-		var shadow := Color(0.04, 0.04, 0.06, 0.65)
+		var col := MenuUI.get_crosshair_color().lerp(MenuUI.get_crosshair_color().lightened(0.18), ads)
+		var sc := clampf(MenuUI.crosshair_scale, 0.7, 1.8)
+		var shadow := Color(0.04, 0.04, 0.06, 0.68)
 
 		match wid:
 			PlayerExplorer.WeaponId.MACE:
 				var mcol := Color(0.45, 0.94, 1.0, 0.96) if parrying else col
-				var rad := 16.0 if parrying else 13.0
-				var thick := 2.8 if parrying else 2.0
+				var rad := (16.0 if parrying else 13.0) * sc
+				var thick := (2.8 if parrying else 2.0) * maxf(0.85, sc * 0.92)
 				draw_arc(c, rad, -0.72, 0.72, 12, mcol, thick)
 				draw_arc(c, rad, PI - 0.72, PI + 0.72, 12, mcol, thick)
-				draw_circle(c, 2.2 if parrying else 1.8, mcol)
+				draw_circle(c, (2.2 if parrying else 1.8) * sc, mcol)
 			PlayerExplorer.WeaponId.REVOLVER:
-				var gap := (5.0 + bloom * 13.0) * lerpf(1.0, 0.34, ads)
-				var ln := lerpf(8.5, 6.2, ads)
-				draw_line(c + Vector2(-gap - ln, 0), c + Vector2(-gap, 0), shadow, 3.4)
-				draw_line(c + Vector2(gap, 0), c + Vector2(gap + ln, 0), shadow, 3.4)
-				draw_line(c + Vector2(0, -gap - ln), c + Vector2(0, -gap), shadow, 3.4)
-				draw_line(c + Vector2(0, gap), c + Vector2(0, gap + ln), shadow, 3.4)
-				draw_line(c + Vector2(-gap - ln, 0), c + Vector2(-gap, 0), col, 1.8)
-				draw_line(c + Vector2(gap, 0), c + Vector2(gap + ln, 0), col, 1.8)
-				draw_line(c + Vector2(0, -gap - ln), c + Vector2(0, -gap), col, 1.8)
-				draw_line(c + Vector2(0, gap), c + Vector2(0, gap + ln), col, 1.8)
-				draw_circle(c, 1.7 if ads < 0.5 else 2.1, col)
+				var gap := (5.0 + bloom * 13.0) * lerpf(1.0, 0.34, ads) * sc
+				var ln := lerpf(8.5, 6.2, ads) * sc
+				draw_line(c + Vector2(-gap - ln, 0), c + Vector2(-gap, 0), shadow, 3.4 * sc)
+				draw_line(c + Vector2(gap, 0), c + Vector2(gap + ln, 0), shadow, 3.4 * sc)
+				draw_line(c + Vector2(0, -gap - ln), c + Vector2(0, -gap), shadow, 3.4 * sc)
+				draw_line(c + Vector2(0, gap), c + Vector2(0, gap + ln), shadow, 3.4 * sc)
+				draw_line(c + Vector2(-gap - ln, 0), c + Vector2(-gap, 0), col, 1.8 * sc)
+				draw_line(c + Vector2(gap, 0), c + Vector2(gap + ln, 0), col, 1.8 * sc)
+				draw_line(c + Vector2(0, -gap - ln), c + Vector2(0, -gap), col, 1.8 * sc)
+				draw_line(c + Vector2(0, gap), c + Vector2(0, gap + ln), col, 1.8 * sc)
+				draw_circle(c, (1.7 if ads < 0.5 else 2.1) * sc, col)
 			PlayerExplorer.WeaponId.SHOTGUN:
-				var srad := 14.5 + bloom * 11.0
-				draw_arc(c, srad, 0.0, TAU, 28, shadow, 3.2)
-				draw_arc(c, srad, 0.0, TAU, 28, col, 1.7)
-				draw_line(c + Vector2(-srad - 4, 0), c + Vector2(-srad + 2, 0), col, 1.8)
-				draw_line(c + Vector2(srad - 2, 0), c + Vector2(srad + 4, 0), col, 1.8)
-				draw_circle(c, 1.6, col)
+				var srad := (14.5 + bloom * 11.0) * sc
+				draw_arc(c, srad, 0.0, TAU, 28, shadow, 3.2 * sc)
+				draw_arc(c, srad, 0.0, TAU, 28, col, 1.7 * sc)
+				draw_line(c + Vector2(-srad - 4 * sc, 0), c + Vector2(-srad + 2 * sc, 0), col, 1.8 * sc)
+				draw_line(c + Vector2(srad - 2 * sc, 0), c + Vector2(srad + 4 * sc, 0), col, 1.8 * sc)
+				draw_circle(c, 1.6 * sc, col)
 			PlayerExplorer.WeaponId.CROSSBOW:
-				var gap := (4.0 + bloom * 8.0) * lerpf(1.0, 0.28, ads)
-				var span := lerpf(14.0, 26.0, ads)
-				draw_line(c + Vector2(-span, 0), c + Vector2(-gap, 0), col, 1.6)
-				draw_line(c + Vector2(gap, 0), c + Vector2(span, 0), col, 1.6)
-				draw_line(c + Vector2(0, -lerpf(10.0, 22.0, ads)), c + Vector2(0, -gap), col, 1.6)
-				draw_line(c + Vector2(0, gap), c + Vector2(0, span), col, 1.5)
+				var gap := (4.0 + bloom * 8.0) * lerpf(1.0, 0.28, ads) * sc
+				var span := lerpf(14.0, 26.0, ads) * sc
+				draw_line(c + Vector2(-span, 0), c + Vector2(-gap, 0), col, 1.6 * sc)
+				draw_line(c + Vector2(gap, 0), c + Vector2(span, 0), col, 1.6 * sc)
+				draw_line(c + Vector2(0, -lerpf(10.0, 22.0, ads) * sc), c + Vector2(0, -gap), col, 1.6 * sc)
+				draw_line(c + Vector2(0, gap), c + Vector2(0, span), col, 1.5 * sc)
 				# Ballistic drop ticks + marksman optic framing ring when zoomed
-				draw_line(c + Vector2(-5, 7), c + Vector2(5, 7), Color(0.96, 0.85, 0.50, 0.85), 1.4)
-				draw_line(c + Vector2(-3.5, 13), c + Vector2(3.5, 13), Color(0.96, 0.85, 0.50, 0.76), 1.3)
+				draw_line(c + Vector2(-5 * sc, 7 * sc), c + Vector2(5 * sc, 7 * sc), col, 1.4 * sc)
+				draw_line(c + Vector2(-3.5 * sc, 13 * sc), c + Vector2(3.5 * sc, 13 * sc), col, 1.3 * sc)
 				if ads > 0.12:
-					draw_arc(c, lerpf(62.0, 44.0, ads), 0.0, TAU, 40, Color(0.06, 0.05, 0.04, ads * 0.65), 4.0)
-					draw_arc(c, lerpf(62.0, 44.0, ads), 0.0, TAU, 40, Color(1.0, 0.78, 0.34, ads * 0.80), 1.5)
-				draw_circle(c, 1.8, Color(1.0, 0.86, 0.42, 0.96))
+					draw_arc(c, lerpf(62.0, 44.0, ads) * sc, 0.0, TAU, 40, Color(0.06, 0.05, 0.04, ads * 0.65), 4.0)
+					draw_arc(c, lerpf(62.0, 44.0, ads) * sc, 0.0, TAU, 40, Color(col.r, col.g, col.b, ads * 0.82), 1.5)
+				draw_circle(c, 1.8 * sc, col)
 			PlayerExplorer.WeaponId.MORTAR:
-				var gap := lerpf(7.0, 4.0, ads)
-				var span := lerpf(16.0, 24.0, ads)
-				draw_line(c + Vector2(-span, 0), c + Vector2(-gap, 0), col, 1.8)
-				draw_line(c + Vector2(gap, 0), c + Vector2(span, 0), col, 1.8)
-				draw_line(c + Vector2(0, -span * 0.7), c + Vector2(0, -gap), col, 1.6)
-				draw_line(c + Vector2(-7, 6), c + Vector2(7, 6), Color(1.0, 0.66, 0.24, 0.85), 1.5)
-				draw_line(c + Vector2(-4.5, 11), c + Vector2(4.5, 11), Color(1.0, 0.66, 0.24, 0.76), 1.4)
+				var gap := lerpf(7.0, 4.0, ads) * sc
+				var span := lerpf(16.0, 24.0, ads) * sc
+				draw_line(c + Vector2(-span, 0), c + Vector2(-gap, 0), col, 1.8 * sc)
+				draw_line(c + Vector2(gap, 0), c + Vector2(span, 0), col, 1.8 * sc)
+				draw_line(c + Vector2(0, -span * 0.7), c + Vector2(0, -gap), col, 1.6 * sc)
+				draw_line(c + Vector2(-7 * sc, 6 * sc), c + Vector2(7 * sc, 6 * sc), col, 1.5 * sc)
+				draw_line(c + Vector2(-4.5 * sc, 11 * sc), c + Vector2(4.5 * sc, 11 * sc), col, 1.4 * sc)
 				if ads > 0.12:
-					draw_arc(c, lerpf(58.0, 40.0, ads), 0.0, TAU, 36, Color(0.06, 0.05, 0.04, ads * 0.62), 3.6)
-					draw_arc(c, lerpf(58.0, 40.0, ads), 0.0, TAU, 36, Color(1.0, 0.62, 0.20, ads * 0.82), 1.5)
-				draw_circle(c, 2.0, Color(1.0, 0.68, 0.24, 0.96))
+					draw_arc(c, lerpf(58.0, 40.0, ads) * sc, 0.0, TAU, 36, Color(0.06, 0.05, 0.04, ads * 0.62), 3.6)
+					draw_arc(c, lerpf(58.0, 40.0, ads) * sc, 0.0, TAU, 36, Color(col.r, col.g, col.b, ads * 0.82), 1.5)
+				draw_circle(c, 2.0 * sc, col)
 			PlayerExplorer.WeaponId.MACHINEGUN:
-				var d := (6.5 + bloom * 14.0) * lerpf(1.0, 0.46, ads)
-				var tk := lerpf(5.5, 4.5, ads)
-				var mcol := Color(0.98, 0.90, 0.74, 0.86).lerp(Color(1.0, 0.82, 0.42, 0.96), ads)
-				draw_line(c + Vector2(-d, -d), c + Vector2(-d + tk, -d), mcol, 1.9)
-				draw_line(c + Vector2(-d, -d), c + Vector2(-d, -d + tk), mcol, 1.9)
-				draw_line(c + Vector2(d, -d), c + Vector2(d - tk, -d), mcol, 1.9)
-				draw_line(c + Vector2(d, -d), c + Vector2(d, -d + tk), mcol, 1.9)
-				draw_line(c + Vector2(-d, d), c + Vector2(-d + tk, d), mcol, 1.9)
-				draw_line(c + Vector2(-d, d), c + Vector2(-d, d - tk), mcol, 1.9)
-				draw_line(c + Vector2(d, d), c + Vector2(d - tk, d), mcol, 1.9)
-				draw_line(c + Vector2(d, d), c + Vector2(d, d - tk), mcol, 1.9)
-				draw_circle(c, 1.5 if ads < 0.5 else 2.0, mcol)
+				var d := (6.5 + bloom * 14.0) * lerpf(1.0, 0.46, ads) * sc
+				var tk := lerpf(5.5, 4.5, ads) * sc
+				var mcol := col
+				draw_line(c + Vector2(-d, -d), c + Vector2(-d + tk, -d), mcol, 1.9 * sc)
+				draw_line(c + Vector2(-d, -d), c + Vector2(-d, -d + tk), mcol, 1.9 * sc)
+				draw_line(c + Vector2(d, -d), c + Vector2(d - tk, -d), mcol, 1.9 * sc)
+				draw_line(c + Vector2(d, -d), c + Vector2(d, -d + tk), mcol, 1.9 * sc)
+				draw_line(c + Vector2(-d, d), c + Vector2(-d + tk, d), mcol, 1.9 * sc)
+				draw_line(c + Vector2(-d, d), c + Vector2(-d, d - tk), mcol, 1.9 * sc)
+				draw_line(c + Vector2(d, d), c + Vector2(d - tk, d), mcol, 1.9 * sc)
+				draw_line(c + Vector2(d, d), c + Vector2(d, d - tk), mcol, 1.9 * sc)
+				draw_circle(c, (1.5 if ads < 0.5 else 2.0) * sc, mcol)
 			PlayerExplorer.WeaponId.ASTRAL_STAFF:
-				var acol := Color(1.0, 0.56, 0.14, 0.92)
-				var arad := 10.5 + bloom * 7.0
-				draw_arc(c, arad, 0.0, TAU, 24, acol, 1.6)
+				var acol := Color(1.0, 0.56, 0.14, 0.92) if MenuUI.crosshair_color_idx == 0 else col
+				var arad := (10.5 + bloom * 7.0) * sc
+				draw_arc(c, arad, 0.0, TAU, 24, acol, 1.6 * sc)
 				var spin: float = (hud._elapsed * 1.4) if hud else 0.0
 				for k in 4:
 					var ang := spin + float(k) * PI * 0.5
 					var dir := Vector2(cos(ang), sin(ang))
-					draw_line(c + dir * (arad + 2.0), c + dir * (arad + 6.5), acol, 1.8)
-				draw_circle(c, 2.0, Color(1.0, 0.82, 0.32, 0.96))
+					draw_line(c + dir * (arad + 2.0 * sc), c + dir * (arad + 6.5 * sc), acol, 1.8 * sc)
+				draw_circle(c, 2.0 * sc, col)
 
 		# Circular reload progress arc around crosshair
 		if p and p.is_reloading():
@@ -476,6 +480,39 @@ func _build_ui() -> void:
 	_banner_label.add_theme_color_override("font_color", Color(1.0, 0.80, 0.36))
 	add_child(_banner_label)
 
+	# Accessibility Subtitle / Audio-Cue Caption Box (bottom-center)
+	_subtitle_panel = PanelContainer.new()
+	_subtitle_panel.anchor_left = 0.5
+	_subtitle_panel.anchor_right = 0.5
+	_subtitle_panel.anchor_top = 1.0
+	_subtitle_panel.anchor_bottom = 1.0
+	_subtitle_panel.offset_left = -340.0
+	_subtitle_panel.offset_right = 340.0
+	_subtitle_panel.offset_top = -146.0
+	_subtitle_panel.offset_bottom = -112.0
+	_subtitle_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_subtitle_panel.visible = false
+	var sub_sb := StyleBoxFlat.new()
+	sub_sb.bg_color = Color(0.03, 0.03, 0.05, 0.84)
+	sub_sb.border_color = Color(0.74, 0.58, 0.28, 0.78)
+	sub_sb.set_border_width_all(1)
+	sub_sb.set_corner_radius_all(4)
+	sub_sb.content_margin_left = 14
+	sub_sb.content_margin_right = 14
+	sub_sb.content_margin_top = 5
+	sub_sb.content_margin_bottom = 5
+	_subtitle_panel.add_theme_stylebox_override("panel", sub_sb)
+	_subtitle_label = Label.new()
+	_subtitle_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_subtitle_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	if _font_narrow:
+		_subtitle_label.add_theme_font_override("font", _font_narrow)
+	_subtitle_label.add_theme_font_size_override("font_size", 16)
+	_subtitle_label.add_theme_color_override("font_color", Color(0.96, 0.94, 0.86))
+	_subtitle_panel.add_child(_subtitle_label)
+	add_child(_subtitle_panel)
+
 	# Boss Health Bar (top-center) with delayed damage trail
 	_boss_box = Control.new()
 	_boss_box.anchor_left = 0.5
@@ -786,7 +823,12 @@ func refresh_stats() -> void:
 	_hp_val.text = "HP %d" % int(ceil(player.health))
 	_ar_bar.value = player.armor
 	_ar_val.text = "AR %d" % int(ceil(player.armor))
-	_weapon_label.text = "[%d] %s" % [player.active_weapon + 1, PlayerExplorer.WEAPON_NAMES[player.active_weapon]]
+	var w_title: String = PlayerExplorer.WEAPON_NAMES[player.active_weapon]
+	if player.active_weapon == PlayerExplorer.WeaponId.MACE and player.katana_mode:
+		w_title = "CRIMSON KATANA"
+	elif player.is_dual_wielding(player.active_weapon):
+		w_title = "DUAL " + ("REVOLVERS" if player.active_weapon == PlayerExplorer.WeaponId.REVOLVER else "SMGs")
+	_weapon_label.text = "[%d] %s" % [player.active_weapon + 1, w_title]
 	if _alt_fire_label:
 		_alt_fire_label.text = "RMB: %s" % player.get_alt_fire_name()
 	var am := player.get_active_ammo()
@@ -876,6 +918,15 @@ func trigger_hitmarker(is_kill: bool, is_crit: bool = false, is_glance: bool = f
 
 func trigger_parry_flash() -> void:
 	_parry_flash = 1.0
+
+
+func show_subtitle(tag: String, text: String, duration: float = 3.0) -> void:
+	if not MenuUI.subtitles_enabled or _subtitle_panel == null or _subtitle_label == null:
+		return
+	_subtitle_label.text = "[%s] %s" % [tag.to_upper(), text] if not tag.is_empty() else text
+	_subtitle_timer = maxf(0.5, duration)
+	_subtitle_panel.visible = true
+	_subtitle_panel.modulate.a = 1.0
 
 
 func trigger_damage_flash(amount: float, source_dir: Vector3 = Vector3.ZERO) -> void:
@@ -1038,6 +1089,10 @@ func _process(delta: float) -> void:
 			if encounter and encounter.crucible_active:
 				var m_lbl: String = MenuUI.MUTATOR_NAMES[clampi(MenuUI.crucible_mutator, 0, MenuUI.MUTATOR_NAMES.size() - 1)]
 				obj_txt = "CRUCIBLE WAVE %d  (BEST: W%d  ·  %s)" % [encounter.crucible_wave, MenuUI.crucible_best_wave, m_lbl.to_upper()]
+				if player.overcharge_timer > 0.0:
+					obj_txt += "  ·  2× OVERCHARGE %ds" % ceili(player.overcharge_timer)
+				if player.haste_timer > 0.0:
+					obj_txt += "  ·  HASTE %ds" % ceili(player.haste_timer)
 			elif not dungeon.power_restored and dungeon.power_switch_pos != Vector3.ZERO:
 				obj_txt = "OBJECTIVE: Restore West Yard Auxiliary Generator"
 			elif dungeon.is_facility_theme():
@@ -1074,6 +1129,14 @@ func _process(delta: float) -> void:
 		_banner_label.modulate.a = clampf(_banner_timer, 0.0, 1.0)
 	else:
 		_banner_label.modulate.a = 0.0
+
+	if _subtitle_panel:
+		if not MenuUI.subtitles_enabled or _subtitle_timer <= 0.0:
+			_subtitle_panel.visible = false
+		else:
+			_subtitle_timer = maxf(0.0, _subtitle_timer - delta)
+			_subtitle_panel.visible = true
+			_subtitle_panel.modulate.a = clampf(_subtitle_timer * 1.5, 0.0, 1.0)
 
 	if _hitmarker_t > 0.0:
 		_hitmarker_t = maxf(0.0, _hitmarker_t - delta)

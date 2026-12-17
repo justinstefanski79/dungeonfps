@@ -559,7 +559,7 @@ static func generate(theme: String = "dungeon", seed_val: int = 0, layout_style:
 		var b_choices := [
 			{"arch": EnemyBase.Archetype.PIT_FIEND, "name": "Pit Fiend, Lord of Ash", "hp_mult": 0.9, "role": "pit_fiend"},
 			{"arch": EnemyBase.Archetype.STONE_BRUTE, "name": "Catacomb Warden", "hp_mult": 1.3, "role": "warden"},
-			{"arch": EnemyBase.Archetype.ASHEN_ACOLYTE, "name": "The Bone Archon", "hp_mult": 1.8, "role": "archon"},
+			{"arch": EnemyBase.Archetype.ASHEN_ACOLYTE, "name": "Ophanim, the All-Seeing", "hp_mult": 1.8, "role": "archon"},
 		]
 		var bp: Dictionary = b_choices[rng.randi() % b_choices.size()]
 		boss_info = {

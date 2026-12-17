@@ -108,6 +108,10 @@ var _pbr_mats: Array[ShaderMaterial] = []
 var _extra_meshes: Array[MeshInstance3D] = []
 var _tele_light: OmniLight3D
 var last_death_style: int = -1
+var is_ophanim: bool = false
+var _ophanim_ap: AnimationPlayer = null
+var _ophanim_iris: Node3D = null
+var _ophanim_aura: OmniLight3D = null
 
 # Bip01 FBX Skeletal Rig state (Skeleton Warrior Option B)
 var _bip_skel: Skeleton3D = null
@@ -193,7 +197,11 @@ func setup(p_archetype: int, p_pos: Vector3, p_sector_id: int, p_force_boss: boo
 	boss_role = p_boss_role
 	if is_boss and boss_role.is_empty():
 		boss_role = "malakor" if archetype == Archetype.ASHEN_OVERLORD else "pit_fiend"
-	display_name = p_boss_name if not p_boss_name.is_empty() else String(_cfg.name)
+	is_ophanim = (is_boss and boss_role == "archon")
+	if is_ophanim and (p_boss_name.is_empty() or p_boss_name == "The Bone Archon"):
+		display_name = "Ophanim, the All-Seeing"
+	else:
+		display_name = p_boss_name if not p_boss_name.is_empty() else String(_cfg.name)
 	global_position = p_pos
 	_base_hover_y = p_pos.y
 	_boss_origin = p_pos
@@ -205,31 +213,66 @@ func setup(p_archetype: int, p_pos: Vector3, p_sector_id: int, p_force_boss: boo
 
 	var col := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
-	cap.radius = float(_cfg.radius)
-	cap.height = float(_cfg.height)
-	col.shape = cap
-	col.position = Vector3(0.0, float(_cfg.height) * 0.5, 0.0)
+	if is_ophanim:
+		cap.radius = 1.45
+		cap.height = 3.9
+		col.shape = cap
+		col.position = Vector3(0.0, 2.35, 0.0)
+	else:
+		cap.radius = float(_cfg.radius)
+		cap.height = float(_cfg.height)
+		col.shape = cap
+		col.position = Vector3(0.0, float(_cfg.height) * 0.5, 0.0)
 	add_child(col)
 
-	var scene := load(String(_cfg.model)) as PackedScene
+	var model_path := "res://assets/models/enemies/ophanim_angel.glb" if (is_ophanim and ResourceLoader.exists("res://assets/models/enemies/ophanim_angel.glb")) else String(_cfg.model)
+	var scene := load(model_path) as PackedScene
 	if scene:
-		_model_root = scene.instantiate() as Node3D
-		add_child(_model_root)
-		var skel_node := _find_node_by_class(_model_root, "Skeleton3D") as Skeleton3D
-		if skel_node != null and skel_node.find_bone("Bip01_Pelvis") >= 0:
-			_setup_bip01_skeleton(skel_node)
-		elif skel_node != null and skel_node.find_bone("FrontLegL") >= 0:
-			_setup_quad_skeleton(skel_node)
-		elif skel_node != null and skel_node.find_bone("DemonPelvis") >= 0:
-			_setup_demon_skeleton(skel_node)
-		elif skel_node != null and skel_node.find_bone("ImpTorso") >= 0:
-			_setup_imp_skeleton(skel_node)
+		if is_ophanim and model_path.ends_with("ophanim_angel.glb"):
+			_model_root = Node3D.new()
+			_model_root.name = "OphanimRoot"
+			add_child(_model_root)
+			var oph := scene.instantiate() as Node3D
+			# Scale ~0.27 -> towering ~3.7m x 4.3m angelic wheel hovering above the sanctum floor;
+			# rotate +PI/2 so the central eye/iris (native +X) stares directly along -Z at the player!
+			oph.position = Vector3(0.0, 2.35, 0.0)
+			oph.rotation.y = PI * 0.5
+			oph.scale = Vector3.ONE * 0.27
+			_model_root.add_child(oph)
+			_ophanim_iris = oph.find_child("Object_55", true, false) as Node3D
+			_ophanim_ap = _find_node_by_class(oph, "AnimationPlayer") as AnimationPlayer
+			if _ophanim_ap != null and _ophanim_ap.get_animation_list().size() > 0:
+				var aname: String = _ophanim_ap.get_animation_list()[0]
+				var anim: Animation = _ophanim_ap.get_animation(aname)
+				if anim != null:
+					anim.loop_mode = Animation.LOOP_LINEAR
+				_ophanim_ap.play(aname)
+				_ophanim_ap.speed_scale = 1.15
+			_ophanim_aura = OmniLight3D.new()
+			_ophanim_aura.position = Vector3(0.0, 2.35, 0.0)
+			_ophanim_aura.light_color = Color(1.0, 0.80, 0.36)
+			_ophanim_aura.light_energy = 4.6
+			_ophanim_aura.omni_range = 14.5
+			_ophanim_aura.shadow_enabled = false
+			_model_root.add_child(_ophanim_aura)
 		else:
-			for lname in ["Torso", "Head", "Jaw", "ArmL", "ArmR", "ForearmL", "ForearmR", "LegL", "LegR", "KneeL", "KneeR", "FootL", "FootR", "WingL", "WingR", "Tail"]:
-				var found := _model_root.find_child(lname, true, false)
-				if found is Node3D:
-					_limbs[lname] = found
-			_apply_enemy_pbr_recursive(_model_root)
+			_model_root = scene.instantiate() as Node3D
+			add_child(_model_root)
+			var skel_node := _find_node_by_class(_model_root, "Skeleton3D") as Skeleton3D
+			if skel_node != null and skel_node.find_bone("Bip01_Pelvis") >= 0:
+				_setup_bip01_skeleton(skel_node)
+			elif skel_node != null and skel_node.find_bone("FrontLegL") >= 0:
+				_setup_quad_skeleton(skel_node)
+			elif skel_node != null and skel_node.find_bone("DemonPelvis") >= 0:
+				_setup_demon_skeleton(skel_node)
+			elif skel_node != null and skel_node.find_bone("ImpTorso") >= 0:
+				_setup_imp_skeleton(skel_node)
+			else:
+				for lname in ["Torso", "Head", "Jaw", "ArmL", "ArmR", "ForearmL", "ForearmR", "LegL", "LegR", "KneeL", "KneeR", "FootL", "FootR", "WingL", "WingR", "Tail"]:
+					var found := _model_root.find_child(lname, true, false)
+					if found is Node3D:
+						_limbs[lname] = found
+				_apply_enemy_pbr_recursive(_model_root)
 
 	_tele_light = OmniLight3D.new()
 	_tele_light.position = Vector3(0.0, float(_cfg.height) * 0.72, -0.35)
@@ -270,7 +313,42 @@ func wake_up(delay_sec: float = 0.0) -> void:
 			if combat_manager:
 				combat_manager.spawn_spark_burst(global_position + Vector3(0, 1.8, 0), Vector3.UP, Color(_cfg.get("proj_col", Color(1.0, 0.38, 0.10))), 28, 0.55)
 			if encounter_manager and encounter_manager.has_signal("banner_requested"):
-				encounter_manager.emit_signal("banner_requested", "%s AWAKENS!" % display_name.to_upper(), 3.0)
+				var wake_msg := "%s AWAKENS! — STRIKE THE IRIS!" % display_name.to_upper() if is_ophanim else "%s AWAKENS!" % display_name.to_upper()
+				encounter_manager.emit_signal("banner_requested", wake_msg, 3.6 if is_ophanim else 3.0)
+
+
+func trigger_ambush_rise(corpse_rot_y: float, target_pos: Vector3) -> void:
+	# Dramatic scramble-up from a feigning-dead floor pose with a fair reaction telegraph
+	state = State.STAGGER
+	_state_timer = 0.56
+	_attack_cd = 0.72
+	_lost_los_timer = 0.0
+	_search_pause_timer = 0.0
+	_nav_refresh_t = 0.0
+	_last_known_pos = target_pos
+	_has_last_known_pos = true
+	var to_t := target_pos - global_position
+	to_t.y = 0.0
+	if to_t.length_squared() > 0.01:
+		rotation.y = atan2(-to_t.x, -to_t.z)
+	else:
+		rotation.y = corpse_rot_y
+	if _model_root != null:
+		var stand_y := _bip_base_y if _bip_skel != null else 0.0
+		_model_root.rotation.x = -PI * 0.48
+		_model_root.position.y = 0.16
+		var tw := create_tween()
+		tw.tween_property(_model_root, "rotation:x", 0.0, 0.50).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.parallel().tween_property(_model_root, "position:y", stand_y, 0.46).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	if _tele_light != null:
+		_tele_light.light_color = Color(1.0, 0.22, 0.12)
+		_tele_light.light_energy = 4.2
+		var ltw := create_tween()
+		ltw.tween_property(_tele_light, "light_energy", 0.0, 0.65)
+	if combat_audio:
+		combat_audio.play_3d("skel_rattle", global_position, 0.15, 0.5)
+	if combat_manager:
+		combat_manager.spawn_spark_burst(global_position + Vector3(0.0, 0.35, 0.0), Vector3.UP, Color(0.76, 0.72, 0.60), 14, 0.38)
 
 
 func _can_deaggro() -> bool:
@@ -436,47 +514,16 @@ func _attach_bip01_gear() -> void:
 		sword.scale = Vector3(39.37, 39.37, 39.37)
 		ba_r.add_child(sword)
 
-		var grip := MeshInstance3D.new()
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.015
-		cm.bottom_radius = 0.016
-		cm.height = 0.16
-		grip.mesh = cm
-		grip.material_override = iron_mat
-		sword.add_child(grip)
-
-		var pommel := MeshInstance3D.new()
-		var pm := SphereMesh.new()
-		pm.radius = 0.026
-		pm.height = 0.048
-		pommel.mesh = pm
-		pommel.position = Vector3(0.0, -0.095, 0.0)
-		pommel.material_override = iron_mat
-		sword.add_child(pommel)
-
-		var guard := MeshInstance3D.new()
-		var gm := BoxMesh.new()
-		gm.size = Vector3(0.20, 0.024, 0.028)
-		guard.mesh = gm
-		guard.position = Vector3(0.0, 0.085, 0.0)
-		guard.material_override = iron_mat
-		sword.add_child(guard)
-
-		var blade := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.056, 0.72, 0.014)
-		blade.mesh = bm
-		blade.position = Vector3(0.0, 0.45, 0.0)
-		blade.material_override = steel_mat
-		sword.add_child(blade)
-
-		var tip := MeshInstance3D.new()
-		var tm := PrismMesh.new()
-		tm.size = Vector3(0.056, 0.16, 0.014)
-		tip.mesh = tm
-		tip.position = Vector3(0.0, 0.89, 0.0)
-		tip.material_override = steel_mat
-		sword.add_child(tip)
+		var sword_path := "res://assets/models/weapons/skeleton_rusty_sword.glb"
+		if ResourceLoader.exists(sword_path):
+			var sw_scene := load(sword_path) as PackedScene
+			if sw_scene:
+				var sw_inst := sw_scene.instantiate() as Node3D
+				# Flip 180 deg around Z so handle/crossguard sits in hand (-Y) and blade tip extends +Y
+				sw_inst.rotation_degrees = Vector3(0.0, 0.0, 180.0)
+				sw_inst.scale = Vector3.ONE * 1.18
+				sw_inst.position = Vector3(0.0, 0.40, 0.0)
+				sword.add_child(sw_inst)
 
 	if _bip_skel.find_bone("Bip01_L_Forearm") >= 0:
 		var ba_l := BoneAttachment3D.new()
@@ -488,41 +535,16 @@ func _attach_bip01_gear() -> void:
 		sh.scale = Vector3(39.37, 39.37, 39.37)
 		ba_l.add_child(sh)
 
-		var wood_disc := MeshInstance3D.new()
-		var wd := CylinderMesh.new()
-		wd.top_radius = 0.245
-		wd.bottom_radius = 0.255
-		wd.height = 0.026
-		wood_disc.mesh = wd
-		wood_disc.material_override = wood_mat
-		sh.add_child(wood_disc)
-
-		var iron_rim := MeshInstance3D.new()
-		var torus := TorusMesh.new()
-		torus.inner_radius = 0.232
-		torus.outer_radius = 0.268
-		iron_rim.mesh = torus
-		iron_rim.material_override = iron_mat
-		sh.add_child(iron_rim)
-
-		var boss := MeshInstance3D.new()
-		var bs := SphereMesh.new()
-		bs.radius = 0.068
-		bs.height = 0.072
-		boss.mesh = bs
-		boss.position = Vector3(0.0, 0.018, 0.0)
-		boss.material_override = iron_mat
-		sh.add_child(boss)
-
-		var spike := MeshInstance3D.new()
-		var sp := CylinderMesh.new()
-		sp.top_radius = 0.003
-		sp.bottom_radius = 0.018
-		sp.height = 0.075
-		spike.mesh = sp
-		spike.position = Vector3(0.0, 0.068, 0.0)
-		spike.material_override = iron_mat
-		sh.add_child(spike)
+		var shield_path := "res://assets/models/weapons/skeleton_viking_shield.glb"
+		if ResourceLoader.exists(shield_path):
+			var sh_scene := load(shield_path) as PackedScene
+			if sh_scene:
+				var sh_inst := sh_scene.instantiate() as Node3D
+				# Rotate -90 deg X so front boss (+Z) faces outward (+Y) away from forearm; 2.0m * 0.31 = 0.62m diameter
+				sh_inst.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+				sh_inst.scale = Vector3.ONE * 0.31
+				sh_inst.position = Vector3(0.0, 0.02, 0.0)
+				sh.add_child(sh_inst)
 
 
 func _attach_bip01_archer_gear() -> void:
@@ -1266,7 +1288,27 @@ func _apply_enemy_pbr_recursive(node: Node) -> void:
 		_apply_enemy_pbr_recursive(c)
 
 
+func _get_ophanim_iris_world_pos() -> Vector3:
+	if _ophanim_iris != null and is_instance_valid(_ophanim_iris) and _ophanim_iris.is_inside_tree():
+		return _ophanim_iris.global_position
+	var bob_y := _model_root.position.y if _model_root != null else 0.0
+	return global_position + Vector3(0.0, 2.35 + bob_y, 0.0)
+
+
+func _is_ophanim_iris_hit(hit_pos: Vector3, ray_dir: Vector3 = Vector3.ZERO) -> bool:
+	var iris_p := _get_ophanim_iris_world_pos()
+	const OPHANIM_IRIS_RADIUS := 0.56
+	if ray_dir.length_squared() > 0.0001:
+		var rdir := ray_dir.normalized()
+		var v := iris_p - hit_pos
+		var perp := (v - rdir * v.dot(rdir)).length()
+		return perp <= OPHANIM_IRIS_RADIUS
+	return hit_pos.distance_to(iris_p) <= OPHANIM_IRIS_RADIUS
+
+
 func _get_head_world_pos() -> Vector3:
+	if is_ophanim:
+		return _get_ophanim_iris_world_pos()
 	if _bip_skel != null and _bip_bones.has("Bip01_Head1"):
 		return _bip_skel.to_global(_bip_skel.get_bone_global_pose(_bip_bones["Bip01_Head1"]).origin)
 	if _quad_skel != null and _quad_bones.has("Head"):
@@ -1283,6 +1325,8 @@ func _get_head_world_pos() -> Vector3:
 func is_headshot_pos(hit_pos: Vector3, ray_dir: Vector3 = Vector3.ZERO) -> bool:
 	if hit_pos == Vector3.ZERO:
 		return false
+	if is_ophanim:
+		return _is_ophanim_iris_hit(hit_pos, ray_dir)
 	var head_p := _get_head_world_pos()
 	var rad: float = float(_cfg.radius)
 	var h: float = float(_cfg.height)
@@ -1387,6 +1431,8 @@ func take_damage(amount: float, knockback: Vector3 = Vector3.ZERO, hit_pos: Vect
 	_wake_hesitate = 0.0
 	if MenuUI.crucible_mode and MenuUI.crucible_mutator == 2:
 		amount *= 4.5 # Instagib Glass Cannon mutator!
+	if player != null and player.overcharge_timer > 0.0:
+		amount *= 2.0 # Crucible Overcharge 2x Damage powerup!
 
 	# Brittle Frozen Shatter bonus: frozen enemies shatter for 2.2x damage on heavy hits or melee!
 	if _freeze_timer > 0.0:
@@ -1411,6 +1457,15 @@ func take_damage(amount: float, knockback: Vector3 = Vector3.ZERO, hit_pos: Vect
 			amount *= 0.40
 		if blocked and combat_manager:
 			combat_manager.spawn_spark_burst(hit_pos if hit_pos != Vector3.ZERO else global_position + Vector3(0, 1.3, 0), Vector3.UP, Color(0.85, 0.90, 1.0), 10, 0.22)
+
+	# Ophanim Angel: outer spinning golden rings deflect all shots; only direct Iris strikes deal damage!
+	if is_ophanim and hit_pos != Vector3.ZERO and amount < 5000.0:
+		if not _is_ophanim_iris_hit(hit_pos, knockback):
+			if combat_manager:
+				combat_manager.spawn_spark_burst(hit_pos, (hit_pos - _get_ophanim_iris_world_pos()).normalized(), Color(1.0, 0.86, 0.36), 14, 0.28)
+			if combat_audio:
+				combat_audio.play_3d("mace_hit", hit_pos, 0.08, -2.5)
+			return false
 
 	var hit_zone := resolve_hit_zone(hit_pos, knockback)
 	var is_crit := (hit_zone == "head")
@@ -1768,6 +1823,12 @@ func _physics_process(delta: float) -> void:
 		return
 
 	_anim_t += delta
+	if is_ophanim and _model_root != null:
+		_model_root.position.y = sin(_anim_t * 1.9) * 0.24
+		if _ophanim_ap != null:
+			_ophanim_ap.speed_scale = 2.1 if (state == State.TELEGRAPH or state == State.ATTACK) else (1.55 if hp < max_hp * 0.5 else 1.15)
+		if _ophanim_aura != null:
+			_ophanim_aura.light_energy = (7.2 if state == State.TELEGRAPH else 4.6) + sin(_anim_t * 5.2) * 0.65
 	_attack_cd = maxf(0.0, _attack_cd - delta)
 	_hit_flash = maxf(0.0, _hit_flash - delta)
 	_cripple_timer = maxf(0.0, _cripple_timer - delta)
