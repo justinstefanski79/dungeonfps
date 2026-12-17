@@ -1944,10 +1944,9 @@ def build_weapon_mace():
         add_tapered_cyl(bm_i, (math.cos(ang) * 0.09, math.sin(ang) * 0.09, 0.46),
                         (math.cos(ang) * 0.135, math.sin(ang) * 0.135, 0.49), 0.014, 0.002, 6)
 
-    # Armored right gauntlet gripping the haft
-    add_armored_gauntlet(bm_i, bm_l, (0.01, -0.02, -0.06), side=1.0)
-    bm_to_obj("HaftAndGlove", bm_l, m_leather, parent=root)
-    bm_to_obj("MaceHeadAndGauntlet", bm_i, m_iron, parent=root)
+    # Classic boomer-shooter weapon-only mace (no floating gauntlet/hand)
+    bm_to_obj("HaftAndGrip", bm_l, m_leather, parent=root)
+    bm_to_obj("MaceHead", bm_i, m_iron, parent=root)
 
     bm = bmesh.new()
     for i in range(6):
@@ -2364,7 +2363,10 @@ def build_pickups():
 
 if __name__ == "__main__":
     import sys
-    if "--only-revolver" in sys.argv:
+    if "--only-mace" in sys.argv:
+        build_weapon_mace()
+        print("Mace .glb exported successfully!")
+    elif "--only-revolver" in sys.argv:
         build_weapon_revolver()
         print("Revolver .glb exported successfully!")
     elif "--only-new-weapons" in sys.argv:

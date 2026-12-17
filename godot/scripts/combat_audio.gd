@@ -26,6 +26,7 @@ const COOLDOWN_MS := {
 	"brute_roar": 90,
 	"urn_shatter": 55,
 	"spike_trap": 80,
+	"casing_clink": 85,
 }
 
 # Voice priority (3 = critical player/boss cues, 2 = impacts/deaths/pickups, 1 = ambient/crowd)
@@ -41,6 +42,7 @@ const SOUND_PRIORITY := {
 	"player_dash": 3,
 	"reload_start": 3,
 	"reload_done": 3,
+	"reload_done_pump": 3,
 	"key_chime": 3,
 	"weapon_unlock": 3,
 	"boss_roar": 3,
@@ -71,8 +73,10 @@ const EXTERNAL_SFX := {
 	"astral_chain": ["studio_astral_chain_01.wav"],
 	"mace_swing": ["studio_mace_swing_01.wav", "studio_mace_swing_02.wav"],
 	"mace_hit": ["studio_mace_hit_01.wav", "studio_mace_hit_02.wav"],
+	"casing_clink": ["studio_casing_clink_01.wav", "studio_casing_clink_02.wav", "studio_casing_clink_03.wav", "studio_casing_clink_04.wav"],
 	"reload_start": ["studio_reload_start_01.wav"],
-	"reload_done": ["studio_reload_done_01.wav", "studio_reload_done_02.wav"],
+	"reload_done": ["studio_reload_done_01.wav"],
+	"reload_done_pump": ["studio_reload_done_02.wav"],
 	# Enemies & bosses
 	"skel_rattle": ["studio_skel_rattle_01.wav"],
 	"brute_roar": ["studio_brute_roar_01.wav"],

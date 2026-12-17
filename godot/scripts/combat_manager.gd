@@ -103,13 +103,11 @@ func handle_player_alt_fire(weapon_idx: int, origin: Vector3, forward: Vector3) 
 						if player:
 							player.notify_parry_success()
 						break
-		PlayerExplorer.WeaponId.REVOLVER, PlayerExplorer.WeaponId.CROSSBOW, PlayerExplorer.WeaponId.MACHINEGUN:
+		PlayerExplorer.WeaponId.REVOLVER, PlayerExplorer.WeaponId.CROSSBOW, PlayerExplorer.WeaponId.MORTAR, PlayerExplorer.WeaponId.MACHINEGUN:
 			# ADS zoom weapons handle RMB as hold-to-aim in PlayerExplorer (no rapid alt-fire dump)
 			pass
 		PlayerExplorer.WeaponId.SHOTGUN:
 			_fire_shotgun(origin, forward, true)
-		PlayerExplorer.WeaponId.MORTAR:
-			_detonate_active_mortars()
 		PlayerExplorer.WeaponId.ASTRAL_STAFF:
 			_fire_astral_singularity(origin, forward)
 
@@ -364,10 +362,11 @@ func _fire_crossbow(origin: Vector3, forward: Vector3) -> void:
 func _fire_mortar(origin: Vector3, forward: Vector3) -> void:
 	if combat_audio:
 		combat_audio.play_2d("mortar_launch", 0.08, -1.5)
-	_alert_nearby_enemies(origin, 20.0)
-	var spawn_p := origin + forward * 0.75 + Vector3(0, -0.06, 0)
-	var vel := (forward + Vector3(0, 0.24, 0)).normalized() * 19.5
-	var pr := spawn_projectile(spawn_p, vel, 95.0, true, Color(0.76, 0.28, 1.0), 0.85, 4.2, false, 0.18)
+	_alert_nearby_enemies(origin, 22.0)
+	var spawn_p := origin + forward * 0.80 + Vector3(0, -0.05, 0)
+	# BFG (RPG-7): high-velocity flat-trajectory warhead with minimal drop and heavy splash
+	var vel := (forward + Vector3(0, 0.025, 0)).normalized() * 29.5
+	var pr := spawn_projectile(spawn_p, vel, 95.0, true, Color(1.0, 0.52, 0.14), 0.10, 4.2, false, 0.18)
 	pr.guard_break = true
 	pr.is_mortar_shell = true
 	_active_mortars.append(pr)
@@ -428,7 +427,7 @@ func _fire_astral_staff(origin: Vector3, forward: Vector3) -> void:
 	_alert_nearby_enemies(origin, 20.0)
 	var spawn_p := origin + forward * 0.80 + Vector3(0, -0.05, 0)
 	spawn_projectile(
-		spawn_p, forward * 26.0, 155.0, true, Color(0.36, 0.86, 1.0),
+		spawn_p, forward * 26.0, 155.0, true, Color(1.0, 0.46, 0.10),
 		0.0, 0.0, false, 0.24, true, true
 	)
 
@@ -455,10 +454,10 @@ func _fire_astral_singularity(origin: Vector3, forward: Vector3) -> void:
 	sph.height = 0.84
 	core.mesh = sph
 	var cmat := StandardMaterial3D.new()
-	cmat.albedo_color = Color(0.10, 0.05, 0.18)
+	cmat.albedo_color = Color(0.22, 0.06, 0.02)
 	cmat.emission_enabled = true
-	cmat.emission = Color(0.55, 0.28, 1.0)
-	cmat.emission_energy_multiplier = 4.2
+	cmat.emission = Color(1.0, 0.34, 0.04)
+	cmat.emission_energy_multiplier = 4.5
 	core.material_override = cmat
 	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(core)
@@ -469,9 +468,9 @@ func _fire_astral_singularity(origin: Vector3, forward: Vector3) -> void:
 	tm.outer_radius = 0.82
 	ring.mesh = tm
 	var rmat := StandardMaterial3D.new()
-	rmat.albedo_color = Color(0.38, 0.90, 1.0, 0.85)
+	rmat.albedo_color = Color(1.0, 0.64, 0.16, 0.88)
 	rmat.emission_enabled = true
-	rmat.emission = Color(0.38, 0.90, 1.0)
+	rmat.emission = Color(1.0, 0.50, 0.10)
 	rmat.emission_energy_multiplier = 4.6
 	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -669,10 +668,16 @@ func spawn_projectile(pos: Vector3, vel: Vector3, dmg: float, from_player: bool,
 
 func resolve_projectile_impact(pr: Projectile, hit_pos: Vector3, hit_norm: Vector3, collider: Object) -> void:
 	if pr.leave_magma_pool:
-		spawn_magma_pool(Vector3(hit_pos.x, hit_pos.y + 0.04, hit_pos.z), 2.35, 5.5, 16.0)
+		var pool_pos := hit_pos
+		if absf(hit_norm.y) < 0.45:
+			pool_pos += hit_norm * 0.45
+		spawn_magma_pool(pool_pos, 2.35, 5.5, 16.0)
 	if pr.burn_dps > 0.0:
 		ignite_oil_near(hit_pos, 2.6)
 	if pr.splash_radius > 0.0:
+		# Shatter directly-struck breakables (glass windows, crates, urns, cryo pods) before splash
+		if pr.from_player and collider != null and not (collider is EnemyBase) and collider.has_method("take_damage"):
+			collider.take_damage(pr.damage, pr.velocity.normalized() * 6.0, hit_pos)
 		_trigger_explosion(hit_pos, pr.damage, pr.splash_radius, pr.from_player, pr.color, pr.guard_break)
 		return
 
@@ -680,8 +685,8 @@ func resolve_projectile_impact(pr: Projectile, hit_pos: Vector3, hit_norm: Vecto
 		var res := _hit_collider(collider, pr.damage, pr.velocity.normalized() * 4.5, hit_pos, pr.guard_break, pr.burn_dps, pr.burn_duration)
 		if res.hit:
 			if pr.astral_chain:
-				spawn_spark_burst(hit_pos, hit_norm, Color(0.40, 0.88, 1.0), 22, 0.38)
-				_spawn_flash_light(hit_pos, Color(0.45, 0.82, 1.0), 7.5, 9.0, 0.26)
+				spawn_spark_burst(hit_pos, hit_norm, Color(1.0, 0.50, 0.12), 22, 0.38)
+				_spawn_flash_light(hit_pos, Color(1.0, 0.48, 0.10), 7.5, 9.0, 0.26)
 				trigger_astral_chain(hit_pos, collider)
 			else:
 				spawn_blood_burst(hit_pos, hit_norm)
@@ -690,8 +695,8 @@ func resolve_projectile_impact(pr: Projectile, hit_pos: Vector3, hit_norm: Vecto
 			emit_signal("enemy_hit_confirmed", bool(res.killed), bool(res.crit))
 		else:
 			if pr.astral_chain:
-				spawn_spark_burst(hit_pos, hit_norm, Color(0.42, 0.88, 1.0), 28, 0.45)
-				_spawn_flash_light(hit_pos, Color(0.42, 0.85, 1.0), 8.5, 11.0, 0.32)
+				spawn_spark_burst(hit_pos, hit_norm, Color(1.0, 0.50, 0.12), 28, 0.45)
+				_spawn_flash_light(hit_pos, Color(1.0, 0.48, 0.10), 8.5, 11.0, 0.32)
 				spawn_decal(hit_pos, hit_norm, true, 1.45)
 				trigger_astral_chain(hit_pos, null)
 			else:
@@ -747,6 +752,22 @@ func _trigger_explosion(pos: Vector3, max_dmg: float, radius: float, from_player
 				spawn_decal(e.global_position + Vector3(0, 0.04, 0), Vector3.UP, false, 1.35)
 				emit_signal("enemy_hit_confirmed", killed, false)
 
+	# Shatter breakable glass panes, crates, urns, and cryo pods inside the blast radius (layer 4)
+	if from_player and is_inside_tree():
+		var space := get_world_3d().direct_space_state
+		if space != null:
+			var sq := PhysicsShapeQueryParameters3D.new()
+			var sph := SphereShape3D.new()
+			sph.radius = radius * 1.15
+			sq.shape = sph
+			sq.transform = Transform3D(Basis.IDENTITY, blast_origin)
+			sq.collision_mask = 4
+			for hit_d in space.intersect_shape(sq, 24):
+				var bcol = hit_d.get("collider")
+				if bcol != null and is_instance_valid(bcol) and not (bcol is EnemyBase) and bcol.has_method("take_damage"):
+					var cpos: Vector3 = bcol.global_position if bcol is Node3D else pos
+					bcol.take_damage(max_dmg, (cpos - pos).normalized() * 6.0, cpos)
+
 
 func spawn_shockwave_ring(origin: Vector3, max_radius: float = 13.0, speed: float = 11.5, damage: float = 22.0, col: Color = Color(1.0, 0.42, 0.12)) -> void:
 	var mi := MeshInstance3D.new()
@@ -781,6 +802,19 @@ func spawn_shockwave_ring(origin: Vector3, max_radius: float = 13.0, speed: floa
 
 
 func spawn_magma_pool(origin: Vector3, radius: float = 2.2, duration: float = 5.5, dps: float = 16.0) -> void:
+	# Always snap magma pools onto the actual dungeon floor so wall/chest projectile hits never float in mid-air
+	var floor_y := origin.y
+	if player != null and player.dungeon != null:
+		floor_y = player.dungeon.get_floor_height_at(origin) + 0.05
+	else:
+		var space := get_world_3d().direct_space_state
+		if space:
+			var rq := PhysicsRayQueryParameters3D.create(origin + Vector3(0, 0.5, 0), origin + Vector3(0, -12.0, 0))
+			rq.collision_mask = 1
+			var rhit := space.intersect_ray(rq)
+			if not rhit.is_empty():
+				floor_y = float(rhit.position.y) + 0.05
+	origin = Vector3(origin.x, floor_y, origin.z)
 	var mi := MeshInstance3D.new()
 	var cyl := CylinderMesh.new()
 	cyl.top_radius = radius
@@ -1311,7 +1345,7 @@ func _process(delta: float) -> void:
 					if not bool(cs.get("clinked", false)):
 						cs["clinked"] = true
 						if combat_audio:
-							combat_audio.play_3d("casing_clink", n.global_position, 0.16, -9.5)
+							combat_audio.play_3d("casing_clink", n.global_position, 0.06, -8.0)
 					cs.vel.y = -(cs.vel as Vector3).y * 0.42
 					cs.vel.x *= 0.58
 					cs.vel.z *= 0.58

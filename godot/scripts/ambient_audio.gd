@@ -216,20 +216,21 @@ func play_footstep(surface: String = "stone") -> void:
 		_step_player.pitch_scale = randf_range(0.86, 1.18)
 		_step_player.play()
 		return
-	if surface == "steel" and _surface_streams.has("steel_step"):
-		_step_player.stream = _surface_streams["steel_step"]
-		_step_player.volume_db = -3.5
-		_step_player.pitch_scale = randf_range(0.92, 1.10)
-		_step_player.play()
-		return
 	if not _external_footsteps.is_empty():
 		var idx: int = randi() % _external_footsteps.size()
 		if _external_footsteps.size() > 1 and idx == _last_step_idx:
 			idx = (idx + 1) % _external_footsteps.size()
 		_last_step_idx = idx
 		_step_player.stream = _external_footsteps[idx]
-		_step_player.volume_db = -2.8 if surface == "concrete" else -3.4
-		_step_player.pitch_scale = randf_range(0.96, 1.10) if surface == "concrete" else randf_range(0.82, 0.98)
+		if surface == "steel":
+			_step_player.volume_db = -3.0
+			_step_player.pitch_scale = randf_range(0.92, 1.04)
+		elif surface == "concrete":
+			_step_player.volume_db = -2.8
+			_step_player.pitch_scale = randf_range(0.78, 0.90)
+		else:
+			_step_player.volume_db = -3.4
+			_step_player.pitch_scale = randf_range(0.72, 0.85)
 	else:
 		_step_player.stream = _cached_streams["footstep"]
 		_step_player.volume_db = -4.0

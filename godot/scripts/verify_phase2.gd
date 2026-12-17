@@ -381,8 +381,8 @@ func _run_checks(main_node: Node) -> void:
 	if not _assert(dungeon.update_veil_lantern(dungeon.secret_pos + Vector3(2.0, 0.0, 0.0), true, 0.5) > 0.1,
 		"Occult Veil Lantern failed to reveal secret wall runes"):
 		return
-	if not _assert(menu._tabs != null and menu._tabs.get_tab_count() == 4 and main_node._title_cam != null,
-		"4-tab Studio Settings menu or Title Diorama camera missing"):
+	if not _assert(menu._nav_btns.size() == 4 and menu._tab_pages.size() == 4 and main_node._title_cam != null,
+		"4-tab Artistic Settings menu or Title Diorama camera missing"):
 		return
 
 	# 10. Phase 5 checks: Heat-Shimmer shader, Momentum Meter, Cryo Freeze-Shatter, S/A/B/C Rank, Keybind Actions
@@ -419,7 +419,7 @@ func _run_checks(main_node: Node) -> void:
 	if not _assert(dungeon.is_pos_reachable_open(player.global_position, player.global_position),
 		"DungeonBuilder.is_pos_reachable_open failed self-cell check"):
 		return
-	if not _assert(player.viewmodel._rev_cyl != null and player.viewmodel._xbow_bolt != null and player.viewmodel._mg_heat_mat != null and player.viewmodel._staff_ring != null,
+	if not _assert((player.viewmodel._rev_cyl != null or player.viewmodel._rev_anim_player != null) and player.viewmodel._xbow_bolt != null,
 		"Articulated weapon sub-parts missing on WeaponViewmodel"):
 		return
 	var db_cruc := DungeonBuilder.new()

@@ -150,13 +150,18 @@ func get_living_enemies() -> Array[EnemyBase]:
 func alert_near(origin: Vector3, radius: float = 16.0) -> void:
 	var wake_list: Array[EnemyBase] = []
 	for e in enemies:
-		if not is_instance_valid(e) or e.state != EnemyBase.State.DORMANT:
+		if not is_instance_valid(e) or e.state == EnemyBase.State.DEAD:
 			continue
 		var d := e.global_position.distance_to(origin)
 		if d > radius:
 			continue
 		# Closed stone/iron doors muffle gunshots so enemies never stack behind unopened doors
 		if dungeon and not dungeon.is_pos_reachable_open(origin, e.global_position):
+			continue
+		if e.state == EnemyBase.State.CHASE:
+			e.refresh_alert_pos(origin)
+			continue
+		if e.state != EnemyBase.State.DORMANT:
 			continue
 		if d <= minf(radius * 0.35, 6.0) or e._has_line_of_sight():
 			if e == boss_enemy:
@@ -301,6 +306,8 @@ func _process(delta: float) -> void:
 			var d := e.global_position.distance_to(ppos)
 			if d < 16.5 and e._has_line_of_sight():
 				wake_batch.append(e)
-			elif e.sector_id == sid and d < 18.0 and dungeon.is_pos_reachable_open(ppos, e.global_position, 14):
+			elif not e.has_deaggroed and e.sector_id == sid and d < 18.0 and dungeon.is_pos_reachable_open(ppos, e.global_position, 14):
+				wake_batch.append(e)
+			elif e.has_deaggroed and d < 4.0 and dungeon.is_pos_reachable_open(ppos, e.global_position, 4):
 				wake_batch.append(e)
 		_wake_group_staggered(wake_batch)

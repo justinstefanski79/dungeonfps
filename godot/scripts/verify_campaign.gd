@@ -199,6 +199,14 @@ func _verify_level_node(main_node: Node, lvl: int) -> void:
 		if not _assert(boss.get_limb_names().size() >= 6 and boss._pbr_mats.size() >= 1, "Final Boss missing limbs or PBR shaders"):
 			return
 
+	if lvl == 5:
+		# Phase 1 lethal blow triggers Malakor's Wrath Resurrection + Full Player Health & Armor Restore!
+		player.health = 25.0
+		player.armor = 0.0
+		var p1_killed := boss.take_damage(99999.0, Vector3.FORWARD * 5.0, boss.global_position)
+		if not _assert((not p1_killed) and boss.resurrected and boss.hp > 0.0 and player.health >= player.max_health and player.armor >= player.max_armor,
+			"Malakor Phase 1 defeat must resurrect him enraged and restore full player health & armor"):
+			return
 	var killed := boss.take_damage(99999.0, Vector3.FORWARD * 5.0, boss.global_position)
 	if not _assert(killed and player.victory, "Killing boss must trigger victory"):
 		return

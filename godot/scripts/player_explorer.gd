@@ -26,36 +26,36 @@ const WEAPON_NAMES := [
 	"Brimstone Revolver",
 	"Twin-Barrel Shotgun",
 	"Hellfire Crossbow",
-	"Arcane Mortar",
-	"Clockwork Machine Gun",
-	"Staff of the Astral Rift",
+	"BFG",
+	"MAT-49 SMG",
+	"Magma Staff",
 ]
 const WEAPON_SHORT_NAMES := [
 	"Mace",
 	"Revolver",
 	"Shotgun",
 	"Crossbow",
-	"Mortar",
-	"MG",
-	"Astral",
+	"BFG",
+	"SMG",
+	"Magma",
 ]
 const WEAPON_ALT_NAMES := [
 	"Iron Parry",
 	"Precision Aim (Hold)",
 	"Both Barrels",
 	"Marksman Zoom (Hold)",
-	"Airburst",
+	"Optical Zoom (Hold)",
 	"Braced Aim (Hold)",
 	"Singularity",
 ]
-const WEAPON_HAS_ADS := [false, true, false, true, false, true, false]
-const WEAPON_ADS_FOV_MULT := [1.0, 0.70, 1.0, 0.56, 1.0, 0.76, 1.0]
-const WEAPON_ADS_SENS_MULT := [1.0, 0.68, 1.0, 0.52, 1.0, 0.74, 1.0]
+const WEAPON_HAS_ADS := [false, true, false, true, true, true, false]
+const WEAPON_ADS_FOV_MULT := [1.0, 0.70, 1.0, 0.56, 0.62, 0.76, 1.0]
+const WEAPON_ADS_SENS_MULT := [1.0, 0.68, 1.0, 0.52, 0.60, 0.74, 1.0]
 const WEAPON_FULL_AUTO := [true, false, false, false, false, true, false]
 const WEAPON_COOLDOWNS := [0.50, 0.32, 0.76, 0.42, 1.15, 0.095, 1.55]
 const WEAPON_RECOIL := [0.022, 0.038, 0.082, 0.024, 0.092, 0.016, 0.098]
-const WEAPON_MAG_SIZE := [0, 6, 2, 8, 3, 40, 2]
-const WEAPON_RELOAD_TIME := [0.0, 1.05, 1.45, 1.65, 2.35, 2.60, 3.10]
+const WEAPON_MAG_SIZE := [0, 6, 2, 8, 1, 40, 2]
+const WEAPON_RELOAD_TIME := [0.0, 1.05, 1.45, 1.65, 1.95, 2.60, 3.10]
 const WEAPON_MAX_RESERVE := [0, 60, 48, 80, 24, 200, 12]
 const WEAPON_UNLOCK_RESERVE := [0, 30, 14, 24, 9, 80, 4]
 
@@ -103,7 +103,7 @@ var mag_ammo: Dictionary = {
 	WeaponId.REVOLVER: 6,
 	WeaponId.SHOTGUN: 2,
 	WeaponId.CROSSBOW: 8,
-	WeaponId.MORTAR: 3,
+	WeaponId.MORTAR: 1,
 	WeaponId.MACHINEGUN: 40,
 	WeaponId.ASTRAL_STAFF: 2,
 }
@@ -163,6 +163,8 @@ var _dash_iframes: float = 0.0
 var _dash_dir: Vector3 = Vector3.ZERO
 var _shake: float = 0.0
 var _lava_tick: float = 0.0
+var _last_safe_pos: Vector3 = Vector3.ZERO
+var _has_safe_pos: bool = false
 
 
 func _ready() -> void:
@@ -170,6 +172,7 @@ func _ready() -> void:
 	collision_mask = 1 | 4
 	floor_max_angle = deg_to_rad(50.0)
 	floor_snap_length = 0.35
+	safe_margin = 0.04
 
 	_col_shape = CollisionShape3D.new()
 	_capsule = CapsuleShape3D.new()
@@ -280,6 +283,8 @@ func select_weapon(idx: int) -> void:
 				viewmodel.trigger_reload_anim(_reload_timer)
 	if viewmodel:
 		viewmodel.set_active_weapon(active_weapon)
+		if active_weapon == WeaponId.MORTAR:
+			viewmodel.set_bfg_loaded(god_mode or int(mag_ammo.get(WeaponId.MORTAR, 0)) > 0)
 	emit_signal("stats_changed")
 
 
@@ -466,8 +471,11 @@ func _finish_reload_for(wid: int, play_sound: bool = true) -> void:
 		var take: int = mini(need, res)
 		mag_ammo[wid] = cur_mag + take
 		ammo[wid] = res - take
+	if wid == WeaponId.MORTAR and viewmodel:
+		viewmodel.set_bfg_loaded(god_mode or int(mag_ammo.get(WeaponId.MORTAR, 0)) > 0)
 	if play_sound and combat_audio:
-		combat_audio.play_2d("reload_done", 0.05, -2.0)
+		var done_cue := "reload_done_pump" if wid in [WeaponId.SHOTGUN, WeaponId.MORTAR, WeaponId.MACHINEGUN] else "reload_done"
+		combat_audio.play_2d(done_cue, 0.05, -2.0)
 	emit_signal("stats_changed")
 
 
@@ -492,7 +500,8 @@ func tick_bg_reloads(delta: float) -> void:
 		_bg_reload_timers.erase(wid)
 		_finish_reload_for(int(wid), false)
 		if combat_audio:
-			combat_audio.play_2d("reload_done", 0.04, -7.0)
+			var done_cue := "reload_done_pump" if int(wid) in [WeaponId.SHOTGUN, WeaponId.MORTAR, WeaponId.MACHINEGUN] else "reload_done"
+			combat_audio.play_2d(done_cue, 0.04, -7.0)
 
 
 func add_health(amount: float) -> bool:
@@ -642,6 +651,8 @@ func try_fire() -> bool:
 
 	var origin := camera.global_position
 	var forward := -camera.global_transform.basis.z.normalized()
+	if active_weapon == WeaponId.MORTAR and viewmodel:
+		viewmodel.set_bfg_loaded(god_mode or int(mag_ammo.get(WeaponId.MORTAR, 0)) > 0)
 	emit_signal("weapon_fired", active_weapon, origin, forward)
 	emit_signal("stats_changed")
 
@@ -672,7 +683,7 @@ func try_alt_fire() -> bool:
 			emit_signal("weapon_alt_fired", active_weapon, origin, forward)
 			return true
 
-		WeaponId.REVOLVER, WeaponId.CROSSBOW, WeaponId.MACHINEGUN:
+		WeaponId.REVOLVER, WeaponId.CROSSBOW, WeaponId.MORTAR, WeaponId.MACHINEGUN:
 			# Aim Down Sights / Precision Zoom (hold RMB to zoom, tighten spread & dampen recoil)
 			if _is_reloading:
 				return false
@@ -701,12 +712,6 @@ func try_alt_fire() -> bool:
 			emit_signal("stats_changed")
 			if not god_mode and int(ammo.get(WeaponId.SHOTGUN, 0)) > 0:
 				start_reload()
-			return true
-
-		WeaponId.MORTAR:
-			# Remote Airburst Detonation (detonates active mortar shells mid-air!)
-			_alt_cd = 0.22
-			emit_signal("weapon_alt_fired", active_weapon, origin, forward)
 			return true
 
 		WeaponId.ASTRAL_STAFF:
@@ -1007,7 +1012,18 @@ func _physics_process(delta: float) -> void:
 	if _ads_blend > 0.01:
 		target_fov = lerpf(target_fov, MenuUI.fov_deg * WEAPON_ADS_FOV_MULT[active_weapon], _ads_blend)
 	camera.fov = lerpf(camera.fov, target_fov, clampf(delta * 12.0, 0.0, 1.0))
+	if is_on_floor() and dungeon and dungeon.is_walkable_world(global_position, false):
+		_last_safe_pos = global_position
+		_has_safe_pos = true
 	move_and_slide()
+
+	# Out-of-bounds / void-fall safety net: recover immediately if clipped past a wall or below the map
+	if dungeon and (global_position.y < -6.0 or dungeon.is_solid_void_at(global_position)):
+		var recover_pos := _last_safe_pos if _has_safe_pos else dungeon.player_start
+		global_position = recover_pos + Vector3(0.0, 0.12, 0.0)
+		velocity = Vector3.ZERO
+		_dash_timer = 0.0
+		_slide_timer = 0.0
 
 	# Landing impact camera dip, viewmodel drop & heavy footstep thud
 	if is_on_floor() and not _was_on_floor and _last_air_vy < -3.5:

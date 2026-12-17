@@ -6,7 +6,7 @@ const GRID_H := 72
 const CELL_SIZE := 2.6
 
 enum CellType { SOLID, FLOOR, LAVA, STAIRS_N, STAIRS_S, STAIRS_E, STAIRS_W, PILLAR, LOCKED_GATE, SECRET_WALL, DOOR, WINDOW }
-enum MatId { STONE_BRICK, FLAGSTONE, MOSS_STONE, OBSIDIAN_RUNE, FORGED_IRON, LAVA, DARK_SLATE, CONCRETE_WALL, FACILITY_FLOOR, STEEL_PANEL, HAZARD_FLOOR }
+enum MatId { STONE_BRICK, FLAGSTONE, MOSS_STONE, OBSIDIAN_RUNE, FORGED_IRON, LAVA, DARK_SLATE, CONCRETE_WALL, FACILITY_FLOOR, STEEL_PANEL, HAZARD_FLOOR, WET_ASPHALT }
 
 const LEVEL_META := {
 	-4: {
@@ -151,6 +151,9 @@ var power_restored: bool = true
 var exit_activated: bool = false
 var _power_beacon_light: OmniLight3D = null
 var _gate_beacon_light: OmniLight3D = null
+var _power_switch_node: Node3D = null
+var _exit_switch_node: Node3D = null
+var _exit_beacon_light: OmniLight3D = null
 var _power_floodlights: Array = []
 var _powered_door_cells: Dictionary = {}
 
@@ -185,6 +188,7 @@ var _gate_node: Node3D
 var _gate_col: StaticBody3D
 var _secret_node: Node3D
 var _secret_col: StaticBody3D
+var _secret_drop_h: float = 4.2
 var _secret_rune_mats: Array[StandardMaterial3D] = []
 var _secret_rune_light: OmniLight3D = null
 var _secret_reveal_val: float = 0.0
@@ -284,6 +288,14 @@ func is_walkable_world(pos: Vector3, allow_lava: bool = false) -> bool:
 	return is_walkable_cell(gx, gz, allow_lava)
 
 
+func is_solid_void_at(pos: Vector3) -> bool:
+	var gx := int(floor(pos.x / CELL_SIZE))
+	var gz := int(floor(pos.z / CELL_SIZE))
+	if not _in_bounds(gx, gz):
+		return true
+	return cells[_idx(gx, gz)].type == CellType.SOLID
+
+
 func is_pos_reachable_open(from_pos: Vector3, to_pos: Vector3, max_steps: int = 24) -> bool:
 	# Bounded grid BFS over currently open cells: guarantees enemies behind closed doors/gates/secrets never wake prematurely
 	var sx := clampi(int(floor(from_pos.x / CELL_SIZE)), 0, GRID_W - 1)
@@ -352,11 +364,12 @@ func get_surface_type_at(pos: Vector3) -> String:
 	if is_water_at(pos):
 		return "water"
 	if is_facility_theme():
-		var fh := get_floor_height_at(pos)
-		if fh >= 0.4 or not is_open_sky_at(pos):
-			var gx := int(floor(pos.x / CELL_SIZE))
-			var gz := int(floor(pos.z / CELL_SIZE))
-			if fh >= 0.65 or ((gx + gz) % 3 == 0 and not is_open_sky_at(pos)):
+		var gx := int(floor(pos.x / CELL_SIZE))
+		var gz := int(floor(pos.z / CELL_SIZE))
+		if _in_bounds(gx, gz):
+			var c: Dictionary = cells[_idx(gx, gz)]
+			var fm := int(c.get("floor_mat", MatId.FACILITY_FLOOR))
+			if float(c.get("floor_h", 0.0)) >= 0.65 or fm == MatId.STEEL_PANEL or fm == MatId.HAZARD_FLOOR:
 				return "steel"
 		return "concrete"
 	return "stone"
@@ -541,31 +554,32 @@ func _init_materials_and_models() -> void:
 	var stone_pat := Color(0.14, 0.26, 0.16) if current_level == 2 else (
 		Color(0.28, 0.14, 0.09) if (current_level == 3 or current_level == 5) else Color(0.20, 0.22, 0.15)
 	)
+	var is_damp_crypt := (current_level == 2)
 	_materials[MatId.STONE_BRICK] = _apply_crypt_patina(
-		_make_triplanar_mat("stone_brick", 0.24, Color(0.88, 0.85, 0.82), 1.62, 0.0, 1.06),
-		1.16, 0.92, 0.95, stone_pat, 2.15, 0.70, 0.72, 0.66
+		_make_triplanar_mat("crypt_stone_brick", 0.24, Color(0.92, 0.90, 0.88), 1.55, 0.0, 1.02),
+		1.14, 0.88, 0.85, stone_pat, 2.15, 0.65, 0.68, 0.64
 	)
 	_materials[MatId.FLAGSTONE] = _apply_crypt_patina(
-		_make_triplanar_mat("flagstone", 0.26, Color(0.86, 0.84, 0.82), 1.52, 0.0, 0.98),
-		1.14, 0.92, 0.0, Color(0.19, 0.17, 0.13), 1.65, 0.56, 0.0, 0.74
+		_make_triplanar_mat("wet_rocks" if is_damp_crypt else "flagstone", 0.26, Color(0.88, 0.88, 0.86), 1.52, 0.0, 0.88 if is_damp_crypt else 0.98),
+		1.14, 0.88, 0.0, Color(0.16, 0.20, 0.16) if is_damp_crypt else Color(0.19, 0.17, 0.13), 1.65, 0.56, 0.0, 0.86 if is_damp_crypt else 0.74
 	)
 	_materials[MatId.MOSS_STONE] = _apply_crypt_patina(
-		_make_triplanar_mat("moss_stone", 0.26, Color(0.84, 0.90, 0.82), 1.58, 0.0, 1.04),
-		1.12, 0.96, 0.90, Color(0.12, 0.26, 0.11), 2.25, 0.74, 0.65, 0.72
+		_make_triplanar_mat("wet_cobblestone" if is_damp_crypt else "moss_stone", 0.26, Color(0.88, 0.92, 0.86), 1.58, 0.0, 0.88 if is_damp_crypt else 1.04),
+		1.12, 0.92, 0.82, Color(0.12, 0.26, 0.11), 2.25, 0.70, 0.60, 0.86 if is_damp_crypt else 0.72
 	)
 	var obs_tint := Color(0.94, 0.72, 0.68) if current_level == 5 else Color(0.84, 0.82, 0.92)
-	var obs_em := 4.6 if current_level == 5 else (3.6 if current_level >= 3 else 3.0)
+	var obs_em := 2.4 if current_level == 5 else (1.9 if current_level >= 3 else 1.7)
 	_materials[MatId.OBSIDIAN_RUNE] = _apply_crypt_patina(
 		_make_triplanar_mat("obsidian_rune", 0.24, obs_tint, 1.45, 0.15, 0.90, true, obs_em),
 		1.18, 0.72, 0.64, Color(0.22, 0.12, 0.10), 1.85, 0.60, 0.62, 0.48
 	)
 	_materials[MatId.FORGED_IRON] = _apply_crypt_patina(
-		_make_triplanar_mat("forged_iron", 0.55, Color(0.82, 0.80, 0.84), 1.25, 0.80, 0.96),
+		_make_triplanar_mat("forged_iron", 0.55, Color(0.88, 0.86, 0.90), 1.25, 0.62, 0.88),
 		1.14, 0.84, 0.76, Color(0.36, 0.16, 0.07), 1.75, 0.62, 0.52, 0.34
 	)
 	_materials[MatId.DARK_SLATE] = _apply_crypt_patina(
-		_make_triplanar_mat("stone_brick", 0.20, Color(0.45, 0.44, 0.48), 1.40, 0.0, 1.12),
-		1.14, 0.86, 0.74, Color(0.15, 0.15, 0.13), 1.95, 0.66, 0.76, 0.54
+		_make_triplanar_mat("crypt_stone_brick", 0.20, Color(0.48, 0.48, 0.52), 1.40, 0.0, 1.10),
+		1.14, 0.84, 0.72, Color(0.15, 0.15, 0.13), 1.95, 0.64, 0.74, 0.54
 	)
 
 	var lava_mat := ShaderMaterial.new()
@@ -576,10 +590,20 @@ func _init_materials_and_models() -> void:
 	lava_mat.set_shader_parameter("lava_noise_tex", FacilityMaterials.get_lava_noise_tex())
 	lava_mat.set_shader_parameter("emissive_energy", 4.2 if current_level == 5 else 3.6)
 	_materials[MatId.LAVA] = lava_mat
-	_materials[MatId.CONCRETE_WALL]  = FacilityMaterials.get_material("concrete_wall")
-	_materials[MatId.FACILITY_FLOOR] = FacilityMaterials.get_material("facility_floor")
+	_materials[MatId.CONCRETE_WALL] = _apply_crypt_patina(
+		_make_triplanar_mat("facility_concrete", 0.28, Color(0.90, 0.90, 0.89), 1.35, 0.02, 0.98),
+		1.06, 0.58, 0.62, Color(0.30, 0.26, 0.20), 1.55, 0.42, 0.32, 0.35
+	)
+	_materials[MatId.FACILITY_FLOOR] = _apply_crypt_patina(
+		_make_triplanar_mat("facility_tile", 0.34, Color(0.88, 0.90, 0.92), 1.25, 0.05, 0.94),
+		1.04, 0.46, 0.0, Color(0.22, 0.21, 0.18), 1.45, 0.36, 0.0, 0.42
+	)
 	_materials[MatId.STEEL_PANEL]    = FacilityMaterials.get_material("steel_panel")
 	_materials[MatId.HAZARD_FLOOR]   = FacilityMaterials.get_material("hazard_floor")
+	_materials[MatId.WET_ASPHALT] = _apply_crypt_patina(
+		_make_triplanar_mat("wet_asphalt", 0.28, Color(0.86, 0.88, 0.92), 1.40, 0.04, 0.82),
+		1.05, 0.44, 0.0, Color(0.16, 0.18, 0.20), 1.35, 0.30, 0.0, 0.72
+	)
 
 	for mname in [
 		"gothic_pillar", "vault_arch", "wall_sconce", "standing_brazier",
@@ -587,6 +611,7 @@ func _init_materials_and_models() -> void:
 		"hanging_cage", "fallen_challenger", "ritual_altar", "skull_pile_brazier",
 		"facility_console", "supply_crate", "server_rack", "fluorescent_fixture", "emergency_case",
 		"wall_monitor_bank", "holo_table", "cryo_containment_pod", "lab_workstation", "power_generator", "comm_terminal",
+		"industrial_switch", "concrete_barrier", "crypt_chest", "dungeon_candle", "bulkhead_lamp", "hanging_lamp",
 	]:
 		_models[mname] = load("res://assets/models/" + mname + ".glb") as PackedScene
 
@@ -738,6 +763,9 @@ func build_dungeon(level_num: int = 1) -> void:
 	power_restored = true
 	_power_beacon_light = null
 	_gate_beacon_light = null
+	_power_switch_node = null
+	_exit_switch_node = null
+	_exit_beacon_light = null
 	_power_floodlights.clear()
 	_powered_door_cells.clear()
 	exit_activated = false
@@ -1559,7 +1587,10 @@ func _extrude_world_geometry() -> void:
 						if diff > 0.15 and diff <= 2.45:
 							stair_rise = diff
 
-			var floor_st: SurfaceTool = builders[MatId.LAVA if c.type == CellType.LAVA else c.floor_mat]
+			var fmat_id: int = MatId.LAVA if c.type == CellType.LAVA else (
+				MatId.WET_ASPHALT if (int(c.floor_mat) == MatId.FACILITY_FLOOR and bool(c.get("open_sky", false))) else int(c.floor_mat)
+			)
+			var floor_st: SurfaceTool = builders[fmat_id]
 			if is_stair:
 				var steps := clampi(int(round(stair_rise / 0.16)), 4, 15)
 				var rise := stair_rise / float(steps)
@@ -1588,22 +1619,30 @@ func _extrude_world_geometry() -> void:
 					add_col_quad.call(Vector3(x0, fy, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy + stair_rise, z1), Vector3(x0, fy, z1))
 					add_nav_quad.call(Vector3(x0, fy, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy + stair_rise, z1), Vector3(x0, fy, z1))
 					_add_tri_cw(side_st, Vector3(x1, fy, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x0, fy, z0), Vector3(0, 0, -1))
+					add_col_tri.call(Vector3(x1, fy, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x0, fy, z0))
 					_add_tri_cw(side_st, Vector3(x0, fy, z1), Vector3(x1, fy + stair_rise, z1), Vector3(x1, fy, z1), Vector3(0, 0, 1))
+					add_col_tri.call(Vector3(x0, fy, z1), Vector3(x1, fy + stair_rise, z1), Vector3(x1, fy, z1))
 				elif c.type == CellType.STAIRS_W:
 					add_col_quad.call(Vector3(x0, fy + stair_rise, z0), Vector3(x1, fy, z0), Vector3(x1, fy, z1), Vector3(x0, fy + stair_rise, z1))
 					add_nav_quad.call(Vector3(x0, fy + stair_rise, z0), Vector3(x1, fy, z0), Vector3(x1, fy, z1), Vector3(x0, fy + stair_rise, z1))
 					_add_tri_cw(side_st, Vector3(x1, fy, z0), Vector3(x0, fy + stair_rise, z0), Vector3(x0, fy, z0), Vector3(0, 0, -1))
+					add_col_tri.call(Vector3(x1, fy, z0), Vector3(x0, fy + stair_rise, z0), Vector3(x0, fy, z0))
 					_add_tri_cw(side_st, Vector3(x0, fy, z1), Vector3(x0, fy + stair_rise, z1), Vector3(x1, fy, z1), Vector3(0, 0, 1))
+					add_col_tri.call(Vector3(x0, fy, z1), Vector3(x0, fy + stair_rise, z1), Vector3(x1, fy, z1))
 				elif c.type == CellType.STAIRS_S:
 					add_col_quad.call(Vector3(x0, fy, z0), Vector3(x1, fy, z0), Vector3(x1, fy + stair_rise, z1), Vector3(x0, fy + stair_rise, z1))
 					add_nav_quad.call(Vector3(x0, fy, z0), Vector3(x1, fy, z0), Vector3(x1, fy + stair_rise, z1), Vector3(x0, fy + stair_rise, z1))
 					_add_tri_cw(side_st, Vector3(x0, fy, z0), Vector3(x0, fy + stair_rise, z1), Vector3(x0, fy, z1), Vector3(-1, 0, 0))
+					add_col_tri.call(Vector3(x0, fy, z0), Vector3(x0, fy + stair_rise, z1), Vector3(x0, fy, z1))
 					_add_tri_cw(side_st, Vector3(x1, fy, z1), Vector3(x1, fy + stair_rise, z1), Vector3(x1, fy, z0), Vector3(1, 0, 0))
+					add_col_tri.call(Vector3(x1, fy, z1), Vector3(x1, fy + stair_rise, z1), Vector3(x1, fy, z0))
 				elif c.type == CellType.STAIRS_N:
 					add_col_quad.call(Vector3(x0, fy + stair_rise, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy, z1), Vector3(x0, fy, z1))
 					add_nav_quad.call(Vector3(x0, fy + stair_rise, z0), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy, z1), Vector3(x0, fy, z1))
 					_add_tri_cw(side_st, Vector3(x0, fy, z0), Vector3(x0, fy + stair_rise, z0), Vector3(x0, fy, z1), Vector3(-1, 0, 0))
+					add_col_tri.call(Vector3(x0, fy, z0), Vector3(x0, fy + stair_rise, z0), Vector3(x0, fy, z1))
 					_add_tri_cw(side_st, Vector3(x1, fy, z1), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy, z0), Vector3(1, 0, 0))
+					add_col_tri.call(Vector3(x1, fy, z1), Vector3(x1, fy + stair_rise, z0), Vector3(x1, fy, z0))
 			elif c.type == CellType.LAVA and lava_ramps.has(cidx):
 				# Sloped stone escape ramp rising from magma floor up to the adjacent ledge
 				var rinfo: Dictionary = lava_ramps[cidx]
@@ -1776,6 +1815,7 @@ func _extrude_world_geometry() -> void:
 	var sb := StaticBody3D.new()
 	sb.name = "WorldCollision"
 	var shape := ConcavePolygonShape3D.new()
+	shape.backface_collision = true
 	shape.set_faces(col_faces)
 	var col := CollisionShape3D.new()
 	col.shape = shape
@@ -2207,7 +2247,7 @@ func _spawn_wall_torch(gx: int, gz: int, ox: float, oz: float, rot_y: float, col
 		return
 	var base := cell_center(gx, gz)
 	var pos := Vector3(base.x + ox, base.y + 2.35, base.z + oz)
-	_spawn_model("wall_sconce", pos, rot_y, Vector3.ONE, _materials[MatId.FORGED_IRON], "Ember")
+	_spawn_model("wall_sconce", pos, rot_y, Vector3.ONE)
 
 	# Torch flame sits over the sconce brazier cup (0.34m forward along local -Z in glTF Y-up)
 	var fwd := Vector3(sin(rot_y), 0.0, cos(rot_y)) * -0.34
@@ -2249,12 +2289,7 @@ func _dress_architecture_and_lighting() -> void:
 				if is_facility_theme() and c.sector_id < 6:
 					_spawn_industrial_column(center, h)
 				else:
-					var pmat: Material
-					if is_facility_theme():
-						pmat = _materials[MatId.STONE_BRICK]
-					else:
-						pmat = _materials[MatId.OBSIDIAN_RUNE if c.sector_id == 6 else (MatId.MOSS_STONE if c.sector_id == 2 else MatId.STONE_BRICK)]
-					_spawn_model("gothic_pillar", center, 0.0, Vector3(1.0, h / 4.5, 1.0), pmat)
+					_spawn_model("gothic_pillar", center, 0.0, Vector3(1.0, h / 4.5, 1.0))
 				# Pillar collider
 				var psb := StaticBody3D.new()
 				psb.position = center + Vector3(0, h * 0.5, 0)
@@ -2268,8 +2303,12 @@ func _dress_architecture_and_lighting() -> void:
 			elif c.type == CellType.FLOOR and not is_facility_theme():
 				if c.ceil_h >= 6.4 and ((gx * 7 + gz * 13) % 23 == 0):
 					_spawn_model("hanging_chain", Vector3(center.x, c.ceil_h, center.z), randf() * TAU, Vector3.ONE, _materials[MatId.FORGED_IRON])
+				elif c.ceil_h >= 4.2 and c.ceil_h < 6.4 and ((gx * 13 + gz * 7) % 31 == 0):
+					_spawn_model("hanging_lamp", Vector3(center.x, c.ceil_h, center.z), randf() * TAU, Vector3.ONE)
 				if (c.sector_id in [0, 2, 4]) and ((gx * 11 + gz * 5) % 19 == 0):
 					_spawn_model("bone_cluster", center, randf() * TAU, Vector3.ONE)
+				elif (c.sector_id in [1, 3, 5]) and ((gx * 17 + gz * 23) % 41 == 0):
+					_spawn_facility_prop("crypt_chest", center, float((gx + gz) % 4) * PI * 0.5)
 
 	# 2. Pointed Gothic Vault Arches & Sarcophagi (or Facility Architecture on Surface Levels)
 	var stone_mat: Material = _materials[MatId.STONE_BRICK]
@@ -2299,7 +2338,8 @@ func _dress_architecture_and_lighting() -> void:
 		_spawn_model("stone_sarcophagus", key_pos, 0.0, Vector3(1.15, 1.1, 1.15), obs_mat)
 
 	# 4. Interactive Iron Portcullis / Airlock Gate & Secret Wall
-	_gate_node = _spawn_model("iron_portcullis", gate_pos, 0.0, Vector3.ONE, _materials[MatId.STEEL_PANEL if is_facility_theme() else MatId.FORGED_IRON])
+	var gate_override: Material = _materials[MatId.STEEL_PANEL] if is_facility_theme() else null
+	_gate_node = _spawn_model("iron_portcullis", gate_pos, 0.0, Vector3.ONE, gate_override)
 	_gate_col = StaticBody3D.new()
 	_gate_col.position = gate_pos + Vector3(0, 2.3, 0)
 	var gcs := CollisionShape3D.new()
@@ -2453,12 +2493,39 @@ func _dress_architecture_and_lighting() -> void:
 	_spawn_brazier(36, 9, hell, 22.0, true)
 
 
+func _spawn_industrial_switch(pos: Vector3, rot_y: float = 0.0, scl: float = 0.80) -> Node3D:
+	var inst := _spawn_model("industrial_switch", pos, rot_y, Vector3.ONE * scl)
+	if inst != null:
+		var lever := inst.find_child("SwitchLever", true, false) as Node3D
+		if lever != null:
+			lever.rotation.x = 0.55 # Lever angled DOWN = OFF
+	return inst
+
+
+func _flip_industrial_switch(sw: Node3D) -> void:
+	if sw == null or not is_instance_valid(sw):
+		return
+	var lever := sw.find_child("SwitchLever", true, false) as Node3D
+	if lever != null:
+		var tw := create_tween()
+		tw.tween_property(lever, "rotation:x", -0.55, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
 func _spawn_facility_light(pos: Vector3, col: Color, energy: float, lrange: float,
-		rot_y: float = 0.0, with_fixture: bool = true) -> void:
-	if with_fixture:
-		_spawn_model("fluorescent_fixture", pos, rot_y)
+		rot_y: float = 0.0, with_fixture: bool = true, fixture_kind: String = "fluorescent_fixture") -> void:
+	var spawn_pos := pos
+	var is_sky := is_open_sky_at(pos)
+	if with_fixture and not is_sky:
+		# Snap ceiling fixture flush to the cell's actual ceiling height so lights never float in mid-air
+		var gx := int(floor(pos.x / CELL_SIZE))
+		var gz := int(floor(pos.z / CELL_SIZE))
+		if _in_bounds(gx, gz):
+			var c: Dictionary = cells[_idx(gx, gz)]
+			if c.type != CellType.SOLID:
+				spawn_pos.y = float(c.ceil_h)
+		_spawn_model(fixture_kind, spawn_pos, rot_y)
 	var l := OmniLight3D.new()
-	l.position = pos + Vector3(0, -0.35, 0)
+	l.position = spawn_pos + Vector3(0, -0.35, 0)
 	l.light_color = col
 	l.light_energy = energy
 	l.omni_range = lrange
@@ -2626,6 +2693,8 @@ func _spawn_facility_prop(kind: String, pos: Vector3, rot_y: float = 0.0, add_co
 			"stone_sarcophagus":     box_sz = Vector3(1.15, 0.95, 2.15)
 			"ritual_altar":          box_sz = Vector3(1.45, 1.10, 1.15)
 			"skull_pile_brazier":    box_sz = Vector3(1.05, 1.25, 1.05)
+			"concrete_barrier":      box_sz = Vector3(2.45, 1.05, 0.45)
+			"crypt_chest":           box_sz = Vector3(1.18, 0.55, 0.58)
 		var sb := StaticBody3D.new()
 		var cs := CollisionShape3D.new()
 		var bs := BoxShape3D.new()
@@ -2717,6 +2786,12 @@ func _dress_facility_level_s0() -> void:
 		[cell_center(16, 37), 0.08], [cell_center(22, 37), -0.15],
 	]:
 		_spawn_facility_prop("supply_crate", cp[0], float(cp[1]))
+	# Tactical concrete perimeter barriers with razor wire across roadblock & yard
+	for bp in [
+		[cell_center(17, 39), 0.06], [cell_center(21, 39), -0.06],
+		[cell_center(16, 32), 0.12], [cell_center(23, 32), -0.12],
+	]:
+		_spawn_facility_prop("concrete_barrier", bp[0], float(bp[1]))
 	_spawn_facility_prop("comm_terminal", cell_center(17, 36) + Vector3(0.0, 0.0, 0.35), 0.0)
 	_spawn_facility_prop("facility_console", cell_center(21, 36) + Vector3(0.0, 0.0, 0.35), 0.0)
 	# Bolted concrete-wall signs flanking the perimeter roadblock opening (flush on z = 36 wall face)
@@ -2752,6 +2827,7 @@ func _dress_facility_level_s0() -> void:
 	_spawn_facility_prop("server_rack", cell_center(8, 21), 0.0)
 	_spawn_facility_prop("supply_crate", cell_center(8, 30), 0.2)
 	_spawn_facility_prop("facility_console", power_switch_pos + Vector3(0.0, 0.0, -0.45), 0.0)
+	_power_switch_node = _spawn_industrial_switch(power_switch_pos + Vector3(0.42, 0.90, -0.26), 0.0, 0.78)
 	# Equipment plaque bolted directly onto the top of the Auxiliary Breaker console
 	_spawn_mounted_sign(power_switch_pos + Vector3(0.0, 1.68, -0.52),
 		"AUX POWER BREAKER\n[E] RESTORE POWER", Color(1.0, 0.36, 0.24), 0.0, 1.48, 0.58, true, 0.42)
@@ -2782,6 +2858,7 @@ func _dress_facility_level_s0() -> void:
 
 	# 6. Sector 6: Entry Airlock — inner console & wall-mounted transition sign into S1 Outpost Blackspire
 	_spawn_facility_prop("facility_console", exit_pos + Vector3(0.0, 0.0, -0.45), 0.0)
+	_exit_switch_node = _spawn_industrial_switch(exit_pos + Vector3(0.42, 0.90, -0.26), 0.0, 0.78)
 	_spawn_facility_prop("wall_monitor_bank", exit_pos + Vector3(-3.0, 0.0, -0.2), PI * 0.15)
 	_spawn_facility_prop("comm_terminal", exit_pos + Vector3(3.0, 0.0, -0.2), -PI * 0.15)
 	_spawn_mounted_sign(Vector3(19.5 * CELL_SIZE, 2.55, 13.0 * CELL_SIZE + 0.02),
@@ -2808,7 +2885,7 @@ func _dress_facility_level_s0() -> void:
 	_spawn_floodlight_tower(cell_center(28, 33), cell_center(29, 29), sodium, 12.5, 34.0, 44.0, false)
 
 	# Interior room lighting (Guardhouse dimly lit through windows so Keycard is visible; brightens on power)
-	_spawn_facility_light(Vector3(33.5 * CELL_SIZE, 4.1, 26.5 * CELL_SIZE), Color(0.95, 0.76, 0.46), 2.4, 15.0)
+	_spawn_facility_light(Vector3(33.5 * CELL_SIZE, 4.1, 26.5 * CELL_SIZE), Color(0.95, 0.76, 0.46), 2.4, 15.0, 0.0, true, "bulkhead_lamp")
 	var guard_boost := OmniLight3D.new()
 	guard_boost.position = Vector3(33.5 * CELL_SIZE, 3.8, 29.5 * CELL_SIZE)
 	guard_boost.light_color = halogen
@@ -2830,6 +2907,8 @@ func _dress_facility_level_0() -> void:
 		[cell_center(5, 35), 0.0], [cell_center(12, 35), 0.3],
 	]:
 		_spawn_facility_prop("supply_crate", cp[0], float(cp[1]))
+	_spawn_facility_prop("concrete_barrier", cell_center(7, 37), 0.05)
+	_spawn_facility_prop("concrete_barrier", cell_center(10, 37), -0.05)
 	_spawn_facility_prop("comm_terminal", cell_center(6, 33) + Vector3(0.0, 0.0, 0.45), 0.0)
 	_spawn_facility_prop("comm_terminal", cell_center(11, 33) + Vector3(0.0, 0.0, 0.45), 0.0)
 	_spawn_mounted_sign(Vector3(9.0 * CELL_SIZE, 4.45, 33.0 * CELL_SIZE + 0.02),
@@ -2881,6 +2960,7 @@ func _dress_facility_level_0() -> void:
 
 	# 6. Sector 6: Excavation Lift Bay — illuminated Descent Lift Console, Monitor Bank & Comm Terminals
 	_spawn_facility_prop("facility_console", exit_pos + Vector3(0, 0, 0.35), PI)
+	_exit_switch_node = _spawn_industrial_switch(exit_pos + Vector3(-0.42, 0.90, 0.16), PI, 0.78)
 	_spawn_facility_prop("wall_monitor_bank", exit_pos + Vector3(-3.2, 0.0, 0.2), PI * 0.85)
 	_spawn_facility_prop("comm_terminal", exit_pos + Vector3(3.0, 0.0, 0.2), -PI * 0.85)
 	_spawn_mounted_sign(exit_pos + Vector3(0, 1.72, 0.42),
@@ -2932,6 +3012,7 @@ func try_interact(pos: Vector3, has_key: bool = true) -> String:
 		if _power_beacon_light and is_instance_valid(_power_beacon_light):
 			_power_beacon_light.light_color = Color(0.24, 1.0, 0.52)
 			_power_beacon_light.light_energy = 4.6
+		_flip_industrial_switch(_power_switch_node)
 		if _gate_beacon_light and is_instance_valid(_gate_beacon_light):
 			_gate_beacon_light.light_color = Color(1.0, 0.72, 0.22)
 			_gate_beacon_light.light_energy = 4.2
@@ -2973,6 +3054,10 @@ func try_interact(pos: Vector3, has_key: bool = true) -> String:
 			return "BLAST DOOR OPENED!" if is_facility_theme() else "IRON DOOR OPENED!"
 	if is_exit_switch_level() and not exit_activated and exit_pos != Vector3.ZERO and pos.distance_to(exit_pos) < 4.2:
 		exit_activated = true
+		_flip_industrial_switch(_exit_switch_node)
+		if _exit_beacon_light and is_instance_valid(_exit_beacon_light):
+			_exit_beacon_light.light_color = Color(0.24, 1.0, 0.52)
+			_exit_beacon_light.light_energy = 4.2
 		return "EXIT_SWITCH_ACTIVATED"
 	if not secret_open and secret_pos != Vector3.ZERO and pos.distance_to(secret_pos) < 4.0:
 		secret_open = true
@@ -2981,7 +3066,13 @@ func try_interact(pos: Vector3, has_key: bool = true) -> String:
 			_secret_col = null
 		if _secret_node and is_instance_valid(_secret_node):
 			var tw := create_tween()
-			tw.tween_property(_secret_node, "position:y", _secret_node.position.y - 3.9, 1.2).set_trans(Tween.TRANS_SINE)
+			tw.tween_property(_secret_node, "position:y", _secret_node.position.y - _secret_drop_h, 1.2).set_trans(Tween.TRANS_SINE)
+		var sec_lt := OmniLight3D.new()
+		sec_lt.light_color = Color(0.76, 0.68, 1.0) if not is_facility_theme() else Color(0.68, 0.90, 1.0)
+		sec_lt.light_energy = 2.8
+		sec_lt.omni_range = 9.0
+		sec_lt.position = secret_pos + Vector3(0.0, 2.2, 0.0)
+		add_child(sec_lt)
 		return "MAINTENANCE PANEL OPENED!" if is_facility_theme() else "SECRET ALCOVE UNCOVERED!"
 	if not gate_open and gate_pos != Vector3.ZERO and pos.distance_to(gate_pos) < 4.5:
 		if not power_restored:
@@ -3149,6 +3240,7 @@ func _dress_hellscape_and_signposting() -> void:
 		var altar_pos := _find_nearby_floor(key_pos, [[2, 0], [-2, 0], [0, 2], [0, -2]])
 		if altar_pos != Vector3.ZERO:
 			_spawn_model("ritual_altar", altar_pos, 0.0)
+			_spawn_model("dungeon_candle", altar_pos + Vector3(0.0, 1.28, -0.35), 0.0)
 			_dread_prop_count += 1
 			_stamp_env_decal(altar_pos, Vector3.UP, DecalLibrary.Kind.SIGIL_SPAWN, 3.2, 1.05, 0.0, 0.88)
 
@@ -3165,6 +3257,7 @@ func _dress_hellscape_and_signposting() -> void:
 			var throne_altar := _find_nearby_floor(boss_pos, [[0, -3], [0, -2], [-2, -3]])
 			if throne_altar != Vector3.ZERO:
 				_spawn_model("ritual_altar", throne_altar, 0.0, Vector3(1.25, 1.25, 1.25))
+				_spawn_model("dungeon_candle", throne_altar + Vector3(0.0, 1.60, -0.42), 0.0)
 				_dread_prop_count += 1
 
 
@@ -3326,6 +3419,9 @@ func build_from_dict(data: Dictionary, editor_mode: bool = false) -> void:
 	power_restored = true
 	_power_beacon_light = null
 	_gate_beacon_light = null
+	_power_switch_node = null
+	_exit_switch_node = null
+	_exit_beacon_light = null
 	_power_floodlights.clear()
 	_powered_door_cells.clear()
 	exit_activated = false
@@ -3501,8 +3597,7 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 				if is_facility_theme():
 					_spawn_industrial_column(cc, float(c.ceil_h) - float(c.floor_h))
 				else:
-					var pmat: Material = _materials[MatId.OBSIDIAN_RUNE if c.sector_id == 6 else (MatId.MOSS_STONE if c.sector_id == 2 else MatId.STONE_BRICK)]
-					_spawn_model("gothic_pillar", cc, 0.0, Vector3(1.0, h_scale, 1.0), pmat)
+					_spawn_model("gothic_pillar", cc, 0.0, Vector3(1.0, h_scale, 1.0))
 				var psb := StaticBody3D.new()
 				var pcs := CollisionShape3D.new()
 				var pb := BoxShape3D.new()
@@ -3521,7 +3616,7 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 				gate_pos = cc
 				var axis_ns := _cell_axis_ns(gx, gz, c)
 				var grot := PI * 0.5 if axis_ns else 0.0
-				var gmat: Material = _materials[MatId.STEEL_PANEL if is_facility_theme() else MatId.FORGED_IRON]
+				var gmat: Material = _materials[MatId.STEEL_PANEL] if is_facility_theme() else null
 				_gate_node = _spawn_model("iron_portcullis", cc, grot, Vector3(1.0, (float(c.ceil_h) - float(c.floor_h)) / 4.2, 1.0), gmat)
 				if not is_facility_theme():
 					_spawn_model("vault_arch", cc + Vector3(0.0, 2.5, 0.0), grot, Vector3(1.35, 1.12, 1.18), _materials[MatId.OBSIDIAN_RUNE])
@@ -3548,12 +3643,14 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 				add_child(_gate_col)
 			elif c.type == CellType.SECRET_WALL and _secret_node == null:
 				secret_pos = cc
+				var wall_h := float(c.ceil_h) - float(c.floor_h)
+				_secret_drop_h = wall_h + 0.25
 				var smi := MeshInstance3D.new()
 				var sbox := BoxMesh.new()
-				sbox.size = Vector3(CELL_SIZE, c.ceil_h - c.floor_h, CELL_SIZE)
+				sbox.size = Vector3(CELL_SIZE, wall_h, CELL_SIZE)
 				smi.mesh = sbox
 				smi.material_override = _materials[int(c.wall_mat)]
-				smi.position = Vector3(cc.x, cc.y + (c.ceil_h - c.floor_h) * 0.5, cc.z)
+				smi.position = Vector3(cc.x, cc.y + wall_h * 0.5, cc.z)
 				add_child(smi)
 				_secret_node = smi
 				_attach_veil_runes(smi)
@@ -3575,7 +3672,10 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 		var kind := String(lt.get("kind", "torch"))
 		var use_shadow := (not _editor_mode) and (li % shadow_stride == 0) and shadow_budget > 0
 		if kind == "facility":
-			_spawn_facility_light(Vector3(lpos.x, lpos.y + 3.4, lpos.z), Color(0.88, 0.92, 0.89), 2.7, 16.0)
+			if is_open_sky_at(lpos):
+				_spawn_facility_light(Vector3(lpos.x, lpos.y + 3.4, lpos.z), Color(0.88, 0.92, 0.89), 2.7, 16.0, 0.0, false)
+			else:
+				_spawn_facility_light(Vector3(lpos.x, lpos.y + 3.4, lpos.z), Color(0.88, 0.92, 0.89), 2.7, 16.0)
 		else:
 			_spawn_model("standing_brazier", lpos, float(li) * 0.9, Vector3.ONE, _materials[MatId.FORGED_IRON], "Ember")
 			var fx := TorchFX.new()
@@ -3605,24 +3705,13 @@ func _dress_custom_map(_editor_mode: bool) -> void:
 		ep.material_override = _materials[MatId.STEEL_PANEL] if is_facility_theme() else _materials[MatId.FORGED_IRON]
 		ep.position = Vector3(exit_pos.x, exit_pos.y + 0.625, exit_pos.z)
 		add_child(ep)
-		var btn := MeshInstance3D.new()
-		var bbox := BoxMesh.new()
-		bbox.size = Vector3(0.42, 0.16, 0.42)
-		btn.mesh = bbox
-		var bmat := StandardMaterial3D.new()
-		bmat.albedo_color = Color(0.20, 1.0, 0.45)
-		bmat.emission_enabled = true
-		bmat.emission = Color(0.20, 1.0, 0.45)
-		bmat.emission_energy_multiplier = 3.2
-		btn.material_override = bmat
-		btn.position = Vector3(exit_pos.x, exit_pos.y + 1.33, exit_pos.z)
-		add_child(btn)
-		var elight := OmniLight3D.new()
-		elight.position = Vector3(exit_pos.x, exit_pos.y + 1.8, exit_pos.z)
-		elight.light_color = Color(0.25, 1.0, 0.52)
-		elight.light_energy = 2.4
-		elight.omni_range = 7.5
-		add_child(elight)
+		_exit_switch_node = _spawn_industrial_switch(Vector3(exit_pos.x, exit_pos.y + 0.92, exit_pos.z + 0.38), 0.0, 0.82)
+		_exit_beacon_light = OmniLight3D.new()
+		_exit_beacon_light.position = Vector3(exit_pos.x, exit_pos.y + 1.8, exit_pos.z + 0.3)
+		_exit_beacon_light.light_color = Color(1.0, 0.36, 0.22)
+		_exit_beacon_light.light_energy = 2.6
+		_exit_beacon_light.omni_range = 7.5
+		add_child(_exit_beacon_light)
 
 	if is_facility_theme():
 		_apply_facility_aging_pass()

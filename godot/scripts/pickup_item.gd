@@ -12,6 +12,16 @@ const MODELS := {
 	Kind.AMMO:     "res://assets/models/pickups/pickup_ammo.glb",
 }
 
+const WEAPON_PICKUP_SCALES := [
+	0.95,  # 0: Mace
+	1.55,  # 1: Revolver
+	1.55,  # 2: Shotgun
+	0.020, # 3: Crossbow (GLB authored in cm: ~47m raw width -> ~0.94m pickup)
+	1.65,  # 4: Mortar / RPG-7
+	1.15,  # 5: Machine Gun / SMG
+	0.68,  # 6: Astral Staff
+]
+
 const COLORS := {
 	Kind.IRON_KEY: Color(1.0, 0.82, 0.25),
 	Kind.HEALTH:   Color(1.0, 0.16, 0.20),
@@ -51,7 +61,10 @@ func setup(p_kind: int, pos: Vector3, p_weapon_id: int = -1) -> void:
 			if kind == Kind.IRON_KEY:
 				_visual.scale = Vector3.ONE * 1.45
 			elif kind == Kind.WEAPON:
-				_visual.scale = Vector3.ONE * 1.35
+				var w_scale: float = 1.0
+				if weapon_id >= 0 and weapon_id < WEAPON_PICKUP_SCALES.size():
+					w_scale = WEAPON_PICKUP_SCALES[weapon_id]
+				_visual.scale = Vector3.ONE * w_scale
 				_visual.rotation.z = 0.22
 			add_child(_visual)
 

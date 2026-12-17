@@ -12,17 +12,17 @@ const WEAPON_PATHS := [
 ]
 
 const WEAPON_REST_POS := [
-	Vector3(0.32, -0.34, -0.46),
-	Vector3(0.23, -0.22, -0.50),
-	Vector3(0.24, -0.25, -0.48),
-	Vector3(0.22, -0.24, -0.50),
-	Vector3(0.26, -0.27, -0.48),
-	Vector3(0.27, -0.27, -0.52),
-	Vector3(0.26, -0.25, -0.48),
+	Vector3(0.36, -0.54, -0.48), # Mace: pivoted at lower grip/wrist so handle stays anchored bottom-right
+	Vector3(0.24, -0.20, -0.46), # Big Iron .44 Revolver
+	Vector3(0.24, -0.22, -0.44), # Sawed-Off Double-Barrel Shotgun
+	Vector3(0.22, -0.22, -0.48), # Sechs Ender Heavy Crossbow
+	Vector3(0.28, -0.22, -0.42), # BFG (RPG-7 Launcher)
+	Vector3(0.24, -0.22, -0.46), # MAT-49 SMG
+	Vector3(0.30, -0.28, -0.46), # Magma Staff
 ]
 
 const WEAPON_REST_ROT := [
-	Vector3(-0.18, -0.22, 0.16),
+	Vector3(-0.22, -0.10, 0.14),
 	Vector3(0.02, 0.06, -0.02),
 	Vector3(0.0, 0.03, 0.0),
 	Vector3(0.0, 0.02, 0.0),
@@ -32,21 +32,21 @@ const WEAPON_REST_ROT := [
 ]
 
 const WEAPON_ADS_POS := [
-	Vector3(0.32, -0.34, -0.46),
-	Vector3(0.0, -0.145, -0.43), # Revolver centered iron sights
-	Vector3(0.24, -0.25, -0.48),
-	Vector3(0.0, -0.155, -0.40), # Crossbow marksman sight alignment
-	Vector3(0.26, -0.27, -0.48),
-	Vector3(0.0, -0.165, -0.45), # Machine Gun braced shoulder sights
-	Vector3(0.26, -0.25, -0.48),
+	Vector3(0.36, -0.54, -0.48),
+	Vector3(0.0, -0.095, -0.38), # Big Iron .44 centered iron sights
+	Vector3(0.24, -0.22, -0.44),
+	Vector3(0.0, -0.145, -0.38), # Crossbow marksman sight alignment
+	Vector3(0.0, -0.115, -0.34), # BFG (RPG-7) iron-sight optical zoom
+	Vector3(0.0, -0.145, -0.40), # MAT-49 SMG braced shoulder sights
+	Vector3(0.30, -0.28, -0.46),
 ]
 
 const WEAPON_ADS_ROT := [
-	Vector3(-0.18, -0.22, 0.16),
+	Vector3(-0.22, -0.10, 0.14),
 	Vector3(0.0, 0.0, 0.0),
 	Vector3(0.0, 0.03, 0.0),
 	Vector3(0.0, 0.0, 0.0),
-	Vector3(0.04, 0.03, 0.0),
+	Vector3(0.0, 0.0, 0.0), # BFG (RPG-7) centered ADS
 	Vector3(0.0, 0.0, 0.0),
 	Vector3(0.05, 0.04, -0.04),
 ]
@@ -55,7 +55,7 @@ const VIEWMODEL_SCALE := 0.18 # Keeps weapon strictly inside 0.42m player capsul
 
 const WEAPON_MUZZLE_OFFSETS := [
 	Vector3(0.20, -0.18, -0.68), # Mace
-	Vector3(0.18, -0.14, -0.78), # Revolver
+	Vector3(0.22, -0.14, -0.94), # Big Iron .44 Revolver
 	Vector3(0.18, -0.16, -0.84), # Shotgun
 	Vector3(0.16, -0.15, -0.82), # Crossbow
 	Vector3(0.20, -0.18, -0.82), # Mortar
@@ -71,7 +71,20 @@ var _smoke_wisps: Array[Dictionary] = []
 var _smoke_tex: ImageTexture = null
 var _rev_cyl: Node3D = null
 var _rev_cyl_target_z: float = 0.0
+var _rev_anim_player: AnimationPlayer = null
+var _rev_reload_end_played: bool = false
+var _sg_skel: Skeleton3D = null
+var _sg_reloader_bone: int = -1
+var _sg_trigger_bone: int = -1
+var _sg_hammer_bone: int = -1
+var _sg_reloader_rest: Quaternion = Quaternion.IDENTITY
+var _sg_trigger_rest: Quaternion = Quaternion.IDENTITY
+var _sg_hammer_rest: Quaternion = Quaternion.IDENTITY
 var _xbow_bolt: Node3D = null
+var _xbow_anim_player: AnimationPlayer = null
+var _bfg_rocket: Node3D = null
+var _bfg_rocket_seated_pos := Vector3(0.0, 8.10, 15.63)
+var _bfg_has_ammo: bool = true
 var _mg_heat_mat: StandardMaterial3D = null
 var _mg_heat: float = 0.0
 var _staff_ring: Node3D = null
@@ -109,8 +122,61 @@ func _ready() -> void:
 			var inst := scene.instantiate() as Node3D
 			_disable_shadows_recursive(inst)
 			_apply_weapon_pbr_recursive(inst)
+			if i == PlayerExplorer.WeaponId.MACE:
+				# Shift mesh up so slot origin is at the lower hand grip/wrist (natural physical pivot)
+				inst.position = Vector3(0.0, 0.26, 0.0)
+			elif i == PlayerExplorer.WeaponId.REVOLVER:
+				# Big Iron .44 GLB skinned pose points along +Z with +Y up; yaw 180 deg to point -Z forward
+				inst.rotation = Vector3(0.0, PI, 0.0)
+				inst.scale = Vector3.ONE * 1.42
+				inst.position = Vector3(0.0, 0.052, 0.0)
+				_rev_anim_player = _find_animation_player(inst)
+				if _rev_anim_player and _rev_anim_player.has_animation("Cocked"):
+					_rev_anim_player.play("Cocked")
+			elif i == PlayerExplorer.WeaponId.SHOTGUN:
+				# Sawed-Off Double-Barrel GLB already faces -Z with +Y up; scale for chunky boomer-shooter silhouette
+				inst.scale = Vector3.ONE * 1.55
+				inst.position = Vector3(0.0, 0.02, 0.0)
+				_sg_skel = _find_skeleton(inst)
+				if _sg_skel:
+					_sg_reloader_bone = _sg_skel.find_bone("reloader_0")
+					_sg_trigger_bone = _sg_skel.find_bone("trigger_1")
+					_sg_hammer_bone = _sg_skel.find_bone("hammer_2")
+					if _sg_reloader_bone >= 0:
+						_sg_reloader_rest = _sg_skel.get_bone_rest(_sg_reloader_bone).basis.get_rotation_quaternion()
+					if _sg_trigger_bone >= 0:
+						_sg_trigger_rest = _sg_skel.get_bone_rest(_sg_trigger_bone).basis.get_rotation_quaternion()
+					if _sg_hammer_bone >= 0:
+						_sg_hammer_rest = _sg_skel.get_bone_rest(_sg_hammer_bone).basis.get_rotation_quaternion()
+			elif i == PlayerExplorer.WeaponId.CROSSBOW:
+				# Sechs Ender Heavy Crossbow: limbs point along +X, +Y up -> yaw +90 deg to point -Z forward
+				inst.rotation = Vector3(0.0, PI * 0.5, 0.0)
+				inst.scale = Vector3.ONE * 0.017
+				inst.position = Vector3(0.0, 0.04, -0.05)
+				_xbow_anim_player = _find_animation_player(inst)
+				if _xbow_anim_player:
+					_xbow_anim_player.stop()
+			elif i == PlayerExplorer.WeaponId.MORTAR:
+				# BFG (RPG-7): front muzzle points along +Z, +Y up -> yaw 180 deg to point -Z forward
+				inst.rotation = Vector3(0.0, PI, 0.0)
+				inst.scale = Vector3.ONE * 1.95
+				inst.position = Vector3(0.0, -0.14, -0.08)
+				_bfg_rocket = inst.find_child("rocket", true, false) as Node3D
+				if _bfg_rocket:
+					_bfg_rocket.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+					_bfg_rocket.position = _bfg_rocket_seated_pos
+			elif i == PlayerExplorer.WeaponId.MACHINEGUN:
+				# MAT-49 SMG: barrel & shroud point along +Z, +Y up -> yaw 180 deg to point -Z forward
+				inst.rotation = Vector3(0.0, PI, 0.0)
+				inst.scale = Vector3.ONE * 1.05
+				inst.position = Vector3(0.0, -0.04, -0.04)
+			elif i == PlayerExplorer.WeaponId.ASTRAL_STAFF:
+				# Magma Staff: ornate head lies along -X -> roll -90 deg so head stands +Y up, lean slightly forward
+				inst.rotation = Vector3(-0.30, 0.0, -PI * 0.5)
+				inst.scale = Vector3.ONE * 0.62
+				inst.position = Vector3(0.0, -0.08, -0.12)
 			holder.add_child(inst)
-		_attach_fps_gauntlet(holder, i)
+		# Classic boomer-shooter weapon-only silhouette across the full PBR arsenal (no blocky procedural gauntlets)
 		_attach_weapon_subparts(holder, i)
 		holder.visible = (i == _active_idx)
 		_vm_pivot.add_child(holder)
@@ -220,24 +286,25 @@ func _attach_fps_gauntlet(holder: Node3D, wid: int) -> void:
 func _attach_weapon_subparts(holder: Node3D, wid: int) -> void:
 	match wid:
 		PlayerExplorer.WeaponId.REVOLVER:
-			# Fluted brass revolver cylinder accent that snaps 60 deg per shot
-			var cyl := MeshInstance3D.new()
-			var cm := CylinderMesh.new()
-			cm.top_radius = 0.036
-			cm.bottom_radius = 0.036
-			cm.height = 0.075
-			cm.radial_segments = 6
-			cyl.mesh = cm
-			var cmat := StandardMaterial3D.new()
-			cmat.albedo_color = Color(0.76, 0.58, 0.24)
-			cmat.metallic = 0.90
-			cmat.roughness = 0.28
-			cyl.material_override = cmat
-			cyl.rotation.x = PI * 0.5
-			cyl.position = Vector3(0.0, 0.028, -0.10)
-			cyl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			holder.add_child(cyl)
-			_rev_cyl = cyl
+			# Big Iron .44 GLB has its own sculpted & animated cylinder; only attach fallback drum if no rig
+			if _rev_anim_player == null:
+				var cyl := MeshInstance3D.new()
+				var cm := CylinderMesh.new()
+				cm.top_radius = 0.036
+				cm.bottom_radius = 0.036
+				cm.height = 0.075
+				cm.radial_segments = 6
+				cyl.mesh = cm
+				var cmat := StandardMaterial3D.new()
+				cmat.albedo_color = Color(0.76, 0.58, 0.24)
+				cmat.metallic = 0.90
+				cmat.roughness = 0.28
+				cyl.material_override = cmat
+				cyl.rotation.x = PI * 0.5
+				cyl.position = Vector3(0.0, 0.028, -0.10)
+				cyl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				holder.add_child(cyl)
+				_rev_cyl = cyl
 		PlayerExplorer.WeaponId.CROSSBOW:
 			# Glowing ember bolt sitting on the bow rail (hides during reload)
 			var bolt := MeshInstance3D.new()
@@ -254,49 +321,16 @@ func _attach_weapon_subparts(holder: Node3D, wid: int) -> void:
 			bmat.emission_energy_multiplier = 3.2
 			bolt.material_override = bmat
 			bolt.rotation.x = PI * 0.5
-			bolt.position = Vector3(0.0, 0.038, -0.22)
+			bolt.position = Vector3(0.0, 0.055, -0.18)
 			bolt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			holder.add_child(bolt)
 			_xbow_bolt = bolt
 		PlayerExplorer.WeaponId.MACHINEGUN:
-			# Overheating barrel thermal sleeve glowing cherry-red under sustained fire
-			var shroud := MeshInstance3D.new()
-			var sm := CylinderMesh.new()
-			sm.top_radius = 0.026
-			sm.bottom_radius = 0.030
-			sm.height = 0.28
-			sm.radial_segments = 8
-			shroud.mesh = sm
-			_mg_heat_mat = StandardMaterial3D.new()
-			_mg_heat_mat.albedo_color = Color(0.22, 0.18, 0.16, 0.0)
-			_mg_heat_mat.emission_enabled = true
-			_mg_heat_mat.emission = Color(1.0, 0.30, 0.04)
-			_mg_heat_mat.emission_energy_multiplier = 0.0
-			_mg_heat_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			shroud.material_override = _mg_heat_mat
-			shroud.rotation.x = PI * 0.5
-			shroud.position = Vector3(0.0, 0.025, -0.29)
-			shroud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			holder.add_child(shroud)
+			# MAT-49 SMG uses its own sculpted stamped-steel PBR barrel shroud (no glowing procedural overlay)
+			pass
 		PlayerExplorer.WeaponId.ASTRAL_STAFF:
-			# Floating orbiting cyan-gold arcane rune ring around the staff head
-			var ring := MeshInstance3D.new()
-			var tm := TorusMesh.new()
-			tm.inner_radius = 0.055
-			tm.outer_radius = 0.070
-			tm.rings = 16
-			tm.ring_segments = 8
-			ring.mesh = tm
-			var rmat := StandardMaterial3D.new()
-			rmat.albedo_color = Color(0.45, 0.92, 1.0)
-			rmat.emission_enabled = true
-			rmat.emission = Color(0.38, 0.88, 1.0)
-			rmat.emission_energy_multiplier = 3.4
-			ring.material_override = rmat
-			ring.position = Vector3(0.0, 0.10, -0.30)
-			ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			holder.add_child(ring)
-			_staff_ring = ring
+			# Magma Staff uses its own sculpted glowing PBR emissive head (no floating procedural halo ring)
+			pass
 
 
 func _spawn_barrel_smoke(muzzle_pos: Vector3) -> void:
@@ -350,6 +384,37 @@ func _build_muzzle_flash() -> void:
 	front.material_override = _muzzle_flash_mat
 	front.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_muzzle_flash.add_child(front)
+
+
+func _find_animation_player(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node as AnimationPlayer
+	for c in node.get_children():
+		var found := _find_animation_player(c)
+		if found != null:
+			return found
+	return null
+
+
+func _find_skeleton(node: Node) -> Skeleton3D:
+	if node is Skeleton3D:
+		return node as Skeleton3D
+	for c in node.get_children():
+		var found := _find_skeleton(c)
+		if found != null:
+			return found
+	return null
+
+
+func _reset_shotgun_bones() -> void:
+	if _sg_skel == null or not is_instance_valid(_sg_skel):
+		return
+	if _sg_reloader_bone >= 0:
+		_sg_skel.set_bone_pose_rotation(_sg_reloader_bone, _sg_reloader_rest)
+	if _sg_trigger_bone >= 0:
+		_sg_skel.set_bone_pose_rotation(_sg_trigger_bone, _sg_trigger_rest)
+	if _sg_hammer_bone >= 0:
+		_sg_skel.set_bone_pose_rotation(_sg_hammer_bone, _sg_hammer_rest)
 
 
 func _disable_shadows_recursive(node: Node) -> void:
@@ -410,16 +475,36 @@ func set_active_weapon(idx: int) -> void:
 	_recoil_t = 0.0
 	_reload_timer = 0.0
 	_reload_dur = 0.0
+	_rev_reload_end_played = false
+	if _rev_anim_player and is_instance_valid(_rev_anim_player) and _rev_anim_player.has_animation("Cocked"):
+		_rev_anim_player.play("Cocked")
+	_reset_shotgun_bones()
 
 
 func trigger_reload_anim(duration: float) -> void:
 	_reload_dur = maxf(0.1, duration)
 	_reload_timer = _reload_dur
+	_rev_reload_end_played = false
+	if _active_idx == PlayerExplorer.WeaponId.REVOLVER and _rev_anim_player and is_instance_valid(_rev_anim_player):
+		if _rev_anim_player.has_animation("Reload Start"):
+			var anim_len: float = maxf(0.1, _rev_anim_player.get_animation("Reload Start").length)
+			_rev_anim_player.play("Reload Start", -1.0, anim_len / maxf(0.15, _reload_dur * 0.52))
 
 
 func cancel_reload_anim() -> void:
 	_reload_timer = 0.0
 	_reload_dur = 0.0
+	_rev_reload_end_played = false
+	if _rev_anim_player and is_instance_valid(_rev_anim_player) and _rev_anim_player.has_animation("Cocked"):
+		_rev_anim_player.play("Cocked")
+	_reset_shotgun_bones()
+
+
+func set_bfg_loaded(has_ammo: bool) -> void:
+	_bfg_has_ammo = has_ammo
+	if _bfg_rocket and is_instance_valid(_bfg_rocket) and _reload_timer <= 0.0:
+		_bfg_rocket.visible = _bfg_has_ammo
+		_bfg_rocket.position = _bfg_rocket_seated_pos
 
 
 func trigger_parry_anim(duration: float = 0.38) -> void:
@@ -456,22 +541,36 @@ func trigger_fire_anim(weapon_idx: int, combo_idx: int = 0) -> void:
 			_muzzle_light.light_energy = 3.2
 			_muzzle_timer = 0.055
 		PlayerExplorer.WeaponId.MORTAR:
-			_muzzle_light.light_color = Color(0.75, 0.30, 1.0)
-			_muzzle_light.light_energy = 5.0
-			_muzzle_timer = 0.095
+			_muzzle_light.light_color = Color(1.0, 0.62, 0.20)
+			_muzzle_light.light_energy = 6.2
+			_muzzle_timer = 0.105
 		PlayerExplorer.WeaponId.MACHINEGUN:
 			_muzzle_light.light_color = Color(1.0, 0.76, 0.25)
 			_muzzle_light.light_energy = 4.0
 			_muzzle_timer = 0.042
 			_mg_heat = minf(1.0, _mg_heat + 0.11)
 		PlayerExplorer.WeaponId.ASTRAL_STAFF:
-			_muzzle_light.light_color = Color(0.36, 0.86, 1.0)
-			_muzzle_light.light_energy = 7.2
+			_muzzle_light.light_color = Color(1.0, 0.48, 0.10)
+			_muzzle_light.light_energy = 7.5
 			_muzzle_timer = 0.14
 	if weapon_idx == PlayerExplorer.WeaponId.REVOLVER:
 		_rev_cyl_target_z += TAU / 6.0
+		if _rev_anim_player and is_instance_valid(_rev_anim_player) and _rev_anim_player.has_animation("Firing"):
+			_rev_anim_player.stop()
+			_rev_anim_player.play("Firing", -1.0, 2.4)
 	if _muzzle_flash != null and weapon_idx != PlayerExplorer.WeaponId.MACE:
-		_muzzle_flash.position = WEAPON_MUZZLE_OFFSETS[clampi(weapon_idx, 0, WEAPON_MUZZLE_OFFSETS.size() - 1)]
+		if weapon_idx == PlayerExplorer.WeaponId.REVOLVER and weapon_idx < _models.size():
+			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.056, -0.52)
+		elif weapon_idx == PlayerExplorer.WeaponId.SHOTGUN and weapon_idx < _models.size():
+			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.045, -0.58)
+		elif weapon_idx == PlayerExplorer.WeaponId.MORTAR and weapon_idx < _models.size():
+			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.04, -0.62)
+		elif weapon_idx == PlayerExplorer.WeaponId.MACHINEGUN and weapon_idx < _models.size():
+			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.09, -0.46)
+		elif weapon_idx == PlayerExplorer.WeaponId.ASTRAL_STAFF and weapon_idx < _models.size():
+			_muzzle_flash.position = _models[weapon_idx].position + Vector3(0.0, 0.26, -0.32)
+		else:
+			_muzzle_flash.position = WEAPON_MUZZLE_OFFSETS[clampi(weapon_idx, 0, WEAPON_MUZZLE_OFFSETS.size() - 1)]
 		_muzzle_flash.rotation.z = randf() * TAU
 		var fscale := 1.45 if (weapon_idx == PlayerExplorer.WeaponId.SHOTGUN or weapon_idx == PlayerExplorer.WeaponId.ASTRAL_STAFF) else (1.25 if weapon_idx == PlayerExplorer.WeaponId.MORTAR else 0.92)
 		_muzzle_flash.scale = Vector3.ONE * (fscale * randf_range(0.88, 1.15))
@@ -499,6 +598,12 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 
 	if _reload_timer > 0.0:
 		_reload_timer = maxf(0.0, _reload_timer - delta)
+		if _active_idx == PlayerExplorer.WeaponId.REVOLVER and not _rev_reload_end_played and _reload_dur > 0.0:
+			var rprog := 1.0 - (_reload_timer / _reload_dur)
+			if rprog >= 0.55 and _rev_anim_player and is_instance_valid(_rev_anim_player) and _rev_anim_player.has_animation("Reload End"):
+				_rev_reload_end_played = true
+				var end_len: float = maxf(0.1, _rev_anim_player.get_animation("Reload End").length)
+				_rev_anim_player.play("Reload End", -1.0, end_len / maxf(0.15, _reload_dur * 0.44))
 	if _parry_timer > 0.0:
 		_parry_timer = maxf(0.0, _parry_timer - delta)
 
@@ -509,6 +614,24 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 		_rev_cyl.rotation.y = lerpf(_rev_cyl.rotation.y, _rev_cyl_target_z, clampf(delta * 18.0, 0.0, 1.0))
 	if _xbow_bolt and is_instance_valid(_xbow_bolt):
 		_xbow_bolt.visible = not (_active_idx == PlayerExplorer.WeaponId.CROSSBOW and _reload_timer > 0.0)
+	if _bfg_rocket and is_instance_valid(_bfg_rocket):
+		if _active_idx == PlayerExplorer.WeaponId.MORTAR and _reload_timer > 0.0 and _reload_dur > 0.0:
+			var rprog := clampf(1.0 - (_reload_timer / _reload_dur), 0.0, 1.0)
+			if rprog < 0.40:
+				# Barrel is visibly empty while recoiling and dropping down to reload
+				_bfg_rocket.visible = false
+			else:
+				# Slide fresh PG-7V warhead smoothly back into the front muzzle
+				_bfg_rocket.visible = true
+				var slide_t := clampf((rprog - 0.40) / 0.45, 0.0, 1.0)
+				var ease_t := slide_t * slide_t * (3.0 - 2.0 * slide_t)
+				_bfg_rocket.position = (_bfg_rocket_seated_pos + Vector3(0.0, 0.0, 22.0)).lerp(_bfg_rocket_seated_pos, ease_t)
+		elif _active_idx == PlayerExplorer.WeaponId.MORTAR and _recoil_t > 0.12:
+			# Immediately hide rocket on fire so you see the warhead leave the tube even in god mode
+			_bfg_rocket.visible = false
+		else:
+			_bfg_rocket.visible = _bfg_has_ammo
+			_bfg_rocket.position = _bfg_rocket_seated_pos
 	if _mg_heat_mat:
 		_mg_heat = maxf(0.0, _mg_heat - delta * 0.28)
 		_mg_heat_mat.albedo_color.a = _mg_heat * 0.65
@@ -517,6 +640,24 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 		var spin := 12.0 if (_active_idx == PlayerExplorer.WeaponId.ASTRAL_STAFF and _recoil_t > 0.05) else 2.4
 		_staff_ring.rotation.y += delta * spin
 		_staff_ring.rotation.x += delta * spin * 0.65
+	if _sg_skel and is_instance_valid(_sg_skel):
+		var break_frac := 0.0
+		if _active_idx == PlayerExplorer.WeaponId.SHOTGUN and _reload_timer > 0.0 and _reload_dur > 0.0:
+			var rprog := clampf(1.0 - (_reload_timer / _reload_dur), 0.0, 1.0)
+			if rprog < 0.22:
+				break_frac = sin((rprog / 0.22) * PI * 0.5)
+			elif rprog < 0.78:
+				break_frac = 1.0
+			else:
+				var close_t := clampf((rprog - 0.78) / 0.22, 0.0, 1.0)
+				break_frac = 1.0 - close_t * close_t * (3.0 - 2.0 * close_t)
+		if _sg_reloader_bone >= 0:
+			_sg_skel.set_bone_pose_rotation(_sg_reloader_bone, _sg_reloader_rest * Quaternion(Vector3.RIGHT, deg_to_rad(-48.0 * break_frac)))
+		var sg_fire := sin(_recoil_t * PI) if (_active_idx == PlayerExplorer.WeaponId.SHOTGUN and _recoil_t > 0.0) else 0.0
+		if _sg_trigger_bone >= 0:
+			_sg_skel.set_bone_pose_rotation(_sg_trigger_bone, _sg_trigger_rest * Quaternion(Vector3.RIGHT, deg_to_rad(-20.0 * sg_fire)))
+		if _sg_hammer_bone >= 0:
+			_sg_skel.set_bone_pose_rotation(_sg_hammer_bone, _sg_hammer_rest * Quaternion(Vector3.RIGHT, deg_to_rad(-34.0 * sg_fire)))
 
 	if _muzzle_timer > 0.0:
 		_muzzle_timer = maxf(0.0, _muzzle_timer - delta)
@@ -564,18 +705,57 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 		var s := sin(_recoil_t * PI)
 		match _active_idx:
 			PlayerExplorer.WeaponId.MACE:
+				# 3-phase physical melee arc (windup -> snappy cleave -> heavy recovery)
+				# pivoted at the lower right wrist so the handle stays grounded bottom-right.
+				var prog := clampf(1.0 - _recoil_t, 0.0, 1.0)
 				if _mace_combo == 0:
 					# Right-to-left diagonal cleave
-					rec_p = Vector3(-0.34 * s, -0.06 * s, -0.22 * s)
-					rec_r = Vector3(-1.15 * s, 0.65 * s, 0.92 * s)
+					if prog < 0.18:
+						var w := sin((prog / 0.18) * PI * 0.5)
+						rec_p = Vector3(0.04 * w, 0.05 * w, 0.04 * w)
+						rec_r = Vector3(0.22 * w, -0.08 * w, -0.14 * w)
+					elif prog < 0.52:
+						var t := clampf((prog - 0.18) / 0.34, 0.0, 1.0)
+						var e := 1.0 - pow(1.0 - t, 3.0)
+						rec_p = Vector3(0.04, 0.05, 0.04).lerp(Vector3(-0.12, -0.06, -0.12), e)
+						rec_r = Vector3(0.22, -0.08, -0.14).lerp(Vector3(-1.18, 0.22, 0.68), e)
+					else:
+						var r := clampf((prog - 0.52) / 0.48, 0.0, 1.0)
+						var e := r * r * (3.0 - 2.0 * r)
+						rec_p = Vector3(-0.12, -0.06, -0.12).lerp(Vector3.ZERO, e)
+						rec_r = Vector3(-1.18, 0.22, 0.68).lerp(Vector3.ZERO, e)
 				elif _mace_combo == 1:
-					# Left-to-right backhand sweep
-					rec_p = Vector3(-0.18 * s, 0.02 * s, -0.24 * s)
-					rec_r = Vector3(-0.85 * s, -0.78 * s, -0.82 * s)
+					# Natural right-handed backhand sweep (head coils upper-left, whips cleanly right)
+					if prog < 0.22:
+						var w := sin((prog / 0.22) * PI * 0.5)
+						rec_p = Vector3(-0.14 * w, 0.06 * w, -0.06 * w)
+						rec_r = Vector3(-0.35 * w, 0.18 * w, 0.72 * w)
+					elif prog < 0.56:
+						var t := clampf((prog - 0.22) / 0.34, 0.0, 1.0)
+						var e := 1.0 - pow(1.0 - t, 3.0)
+						rec_p = Vector3(-0.14, 0.06, -0.06).lerp(Vector3(0.06, -0.04, -0.12), e)
+						rec_r = Vector3(-0.35, 0.18, 0.72).lerp(Vector3(-0.95, -0.16, -0.22), e)
+					else:
+						var r := clampf((prog - 0.56) / 0.44, 0.0, 1.0)
+						var e := r * r * (3.0 - 2.0 * r)
+						rec_p = Vector3(0.06, -0.04, -0.12).lerp(Vector3.ZERO, e)
+						rec_r = Vector3(-0.95, -0.16, -0.22).lerp(Vector3.ZERO, e)
 				else:
-					# Heavy vertical overhead crush
-					rec_p = Vector3(-0.14 * s, -0.18 * s, -0.28 * s)
-					rec_r = Vector3(-1.42 * s, 0.12 * s, 0.18 * s)
+					# Heavy vertical overhead skull-crusher
+					if prog < 0.22:
+						var w := sin((prog / 0.22) * PI * 0.5)
+						rec_p = Vector3(-0.06 * w, 0.16 * w, 0.04 * w)
+						rec_r = Vector3(0.42 * w, 0.04 * w, 0.18 * w)
+					elif prog < 0.54:
+						var t := clampf((prog - 0.22) / 0.32, 0.0, 1.0)
+						var e := 1.0 - pow(1.0 - t, 3.0)
+						rec_p = Vector3(-0.06, 0.16, 0.04).lerp(Vector3(-0.08, -0.14, -0.16), e)
+						rec_r = Vector3(0.42, 0.04, 0.18).lerp(Vector3(-1.42, 0.08, 0.16), e)
+					else:
+						var r := clampf((prog - 0.54) / 0.46, 0.0, 1.0)
+						var e := r * r * (3.0 - 2.0 * r)
+						rec_p = Vector3(-0.08, -0.14, -0.16).lerp(Vector3.ZERO, e)
+						rec_r = Vector3(-1.42, 0.08, 0.16).lerp(Vector3.ZERO, e)
 			PlayerExplorer.WeaponId.REVOLVER:
 				rec_p = Vector3(0.0, 0.032 * s, 0.085 * s)
 				rec_r = Vector3(0.42 * s, 0.0, -0.08 * s)
@@ -599,8 +779,9 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 	var parry_r := Vector3.ZERO
 	if _parry_timer > 0.0 and _parry_dur > 0.0:
 		var ps := sin(clampf(1.0 - (_parry_timer / _parry_dur), 0.0, 1.0) * PI)
-		parry_p = Vector3(-0.26 * ps, 0.14 * ps, -0.14 * ps)
-		parry_r = Vector3(0.24 * ps, 0.45 * ps, 1.22 * ps)
+		# Diagonal guard with handle anchored on the lower-right
+		parry_p = Vector3(-0.12 * ps, 0.06 * ps, -0.08 * ps)
+		parry_r = Vector3(-0.18 * ps, 0.12 * ps, 0.88 * ps)
 
 	var rel_p := Vector3.ZERO
 	var rel_r := Vector3.ZERO
@@ -611,6 +792,26 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 		if _active_idx == PlayerExplorer.WeaponId.ASTRAL_STAFF:
 			rel_p = Vector3(-0.06 * dip, -0.05 * dip + work_bob, -0.04 * dip)
 			rel_r = Vector3(0.28 * dip, 0.18 * dip, -0.35 * dip + sin(prog * TAU) * 0.12 * dip)
+		elif _active_idx == PlayerExplorer.WeaponId.SHOTGUN:
+			# Keep sawed-off angled cleanly in view so the break-action barrels cracking open are front and center
+			rel_p = Vector3(-0.06 * dip, -0.09 * dip + work_bob, 0.04 * dip)
+			rel_r = Vector3(0.14 * dip, 0.22 * dip, 0.26 * dip)
+		elif _active_idx == PlayerExplorer.WeaponId.MORTAR:
+			# BFG (RPG-7): brief empty-barrel beat, drop tube down to load fresh warhead, then hoist back up
+			var drop_f := 0.0
+			if prog < 0.14:
+				drop_f = 0.0
+			elif prog < 0.36:
+				var dt := (prog - 0.14) / 0.22
+				drop_f = dt * dt * (3.0 - 2.0 * dt)
+			elif prog < 0.80:
+				drop_f = 1.0
+			else:
+				var ut := (prog - 0.80) / 0.20
+				drop_f = 1.0 - ut * ut * (3.0 - 2.0 * ut)
+			var load_jolt := sin(clampf((prog - 0.72) / 0.14, 0.0, 1.0) * PI) * 0.032
+			rel_p = Vector3(-0.06 * drop_f, -0.26 * drop_f + load_jolt, 0.06 * drop_f)
+			rel_r = Vector3(-0.34 * drop_f + load_jolt * 1.4, 0.20 * drop_f, 0.28 * drop_f)
 		else:
 			rel_p = Vector3(-0.08 * dip, -0.22 * dip + work_bob, 0.05 * dip)
 			rel_r = Vector3(-0.52 * dip, 0.24 * dip, 0.58 * dip)
@@ -622,8 +823,9 @@ func update_viewmodel(delta: float, move_speed: float, on_floor: bool, is_sprint
 	var equip_drop := _equip_t * _equip_t * 0.35
 	var rec_scale := lerpf(1.0, 0.55, ads_blend)
 	var stance_scale := 1.0 - ads_blend
+	var sway_rot_scale := 0.55 if _active_idx == PlayerExplorer.WeaponId.MACE else 1.0
 	slot.position = base_p + Vector3(_sway.x * ads_damp + bob_x, _sway.y * ads_damp + bob_y - equip_drop, 0.0) + rec_p * rec_scale + rel_p + parry_p + stance_p * stance_scale
-	slot.rotation = base_r + Vector3(-equip_drop * 1.1, _sway.x * 1.4 * ads_damp, -_sway.x * 1.2 * ads_damp) + rec_r * rec_scale + rel_r + parry_r + stance_r * stance_scale
+	slot.rotation = base_r + Vector3(-equip_drop * 1.1, _sway.x * 1.4 * ads_damp * sway_rot_scale, -_sway.x * 1.2 * ads_damp * sway_rot_scale) + rec_r * rec_scale + rel_r + parry_r + stance_r * stance_scale
 
 
 func get_muzzle_world_pos() -> Vector3:

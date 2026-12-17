@@ -10,6 +10,7 @@ var encounter: EncounterManager
 var hazards: DungeonHazards
 var hud: CombatHUD
 var menu: MenuUI
+var transition_ui: LevelTransitionUI
 
 var _world_env: WorldEnvironment
 var _dusk_sun: DirectionalLight3D = null
@@ -158,6 +159,28 @@ func _ready() -> void:
 	)
 	menu.settings_changed.connect(_apply_graphics_settings)
 	add_child(menu)
+
+	transition_ui = LevelTransitionUI.new()
+	transition_ui.combat_audio = combat_audio
+	transition_ui.ambient_audio = audio
+	transition_ui.proceed_to_next_level.connect(func():
+		MenuUI.save_carry_state(player)
+		MenuUI.floor_depth += 1
+		get_tree().paused = false
+		get_tree().reload_current_scene()
+	)
+	transition_ui.return_to_menu_requested.connect(func():
+		MenuUI.crucible_mode = false
+		MenuUI.custom_level_data = {}
+		MenuUI.custom_level_name = ""
+		MenuUI.return_to_editor = false
+		MenuUI.floor_depth = MenuUI.MIN_LEVEL
+		MenuUI.reset_campaign_weapons()
+		MenuUI.has_started_once = false
+		get_tree().paused = false
+		get_tree().reload_current_scene()
+	)
+	add_child(transition_ui)
 
 	# Wire signals
 	player.interact_requested.connect(_on_interact)
@@ -432,11 +455,117 @@ func _on_player_died() -> void:
 
 
 func _on_victory() -> void:
-	hud.show_end_screen(true, encounter.kills, encounter.total_enemies, hazards.urns_broken, hazards.total_urns, dungeon.secret_open)
+	if DisplayServer.get_name() == "headless" or (dungeon and dungeon.custom_map_mode) or MenuUI.crucible_mode or transition_ui == null:
+		hud.show_end_screen(true, encounter.kills, encounter.total_enemies, hazards.urns_broken, hazards.total_urns, dungeon.secret_open)
+		return
+	MenuUI.record_level_completion(encounter.kills, encounter.total_enemies, dungeon.secret_open, hazards.urns_broken, hazards.total_urns)
+	var par_s := 180.0 if (dungeon and dungeon.is_facility_theme()) else 240.0
+	var stats := {
+		"level": MenuUI.floor_depth,
+		"level_title": dungeon.get_level_title() if dungeon else "",
+		"kills": encounter.kills,
+		"total_enemies": encounter.total_enemies,
+		"secret_found": dungeon.secret_open,
+		"urns_broken": hazards.urns_broken,
+		"total_urns": hazards.total_urns,
+		"elapsed": hud._elapsed if hud else 0.0,
+		"par_sec": par_s,
+		"rank": hud.compute_level_rank(encounter.kills, encounter.total_enemies, dungeon.secret_open) if hud else "A",
+	}
+	if hud:
+		hud.visible = false
+	if MenuUI.floor_depth >= MenuUI.MAX_LEVELS:
+		transition_ui.start_campaign_ending(stats)
+	else:
+		transition_ui.start_level_transition(stats, MenuUI.floor_depth + 1)
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F12:
+		_capture_screenshot()
+		get_viewport().set_input_as_handled()
+
+
+func _capture_screenshot() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	await RenderingServer.frame_post_draw
+	var vp := get_viewport()
+	if vp == null:
+		return
+	var tex := vp.get_texture()
+	if tex == null:
+		return
+	var img := tex.get_image()
+	if img == null or img.is_empty():
+		return
+	var base_dir := OS.get_system_dir(OS.SYSTEM_DIR_PICTURES)
+	if base_dir.is_empty():
+		base_dir = ProjectSettings.globalize_path("user://")
+	var out_dir := base_dir.path_join("CryptsOfAshAndIron")
+	DirAccess.make_dir_recursive_absolute(out_dir)
+	var dt := Time.get_datetime_dict_from_system()
+	var tag := "Editor" if _editor_active else ("Crucible" if MenuUI.crucible_mode else (("S%d" % (MenuUI.floor_depth + 4)) if MenuUI.floor_depth <= 0 else ("L%d" % MenuUI.floor_depth)))
+	var fname := "%04d-%02d-%02d_%02d-%02d-%02d_%s.png" % [dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, tag]
+	var full_path := out_dir.path_join(fname)
+	var suffix := 1
+	while FileAccess.file_exists(full_path):
+		fname = "%04d-%02d-%02d_%02d-%02d-%02d_%s_%d.png" % [dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, tag, suffix]
+		full_path = out_dir.path_join(fname)
+		suffix += 1
+	var err := img.save_png(full_path)
+	if err != OK:
+		push_warning("Screenshot save failed (%d): %s" % [err, full_path])
+		return
+	print("Screenshot saved: ", full_path)
+	_show_screenshot_toast("SCREENSHOT SAVED  →  Pictures/CryptsOfAshAndIron/%s" % fname)
+
+
+func _show_screenshot_toast(msg: String) -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 40
+	add_child(layer)
+	# Brief crisp shutter flash
+	var flash := ColorRect.new()
+	flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	flash.color = Color(1.0, 1.0, 1.0, 0.22)
+	layer.add_child(flash)
+	# Compact toast pill at bottom-center
+	var panel := PanelContainer.new()
+	panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	panel.offset_left = -360.0
+	panel.offset_right = 360.0
+	panel.offset_top = -62.0
+	panel.offset_bottom = -24.0
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.06, 0.07, 0.10, 0.86)
+	sb.border_color = Color(0.86, 0.70, 0.34, 0.85)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(5)
+	sb.set_content_margin_all(8)
+	panel.add_theme_stylebox_override("panel", sb)
+	var lbl := Label.new()
+	lbl.text = msg
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.add_theme_font_size_override("font_size", 14)
+	lbl.add_theme_color_override("font_color", Color(0.95, 0.92, 0.84))
+	panel.add_child(lbl)
+	layer.add_child(panel)
+	var tw := create_tween()
+	tw.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	tw.tween_property(flash, "color:a", 0.0, 0.16)
+	tw.tween_interval(1.6)
+	tw.tween_property(panel, "modulate:a", 0.0, 0.35)
+	tw.tween_callback(layer.queue_free)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _editor_active or player == null:
+		return
+	if transition_ui and transition_ui.is_active():
 		return
 	if event is InputEventKey and event.pressed:
 		if event.keycode == KEY_F5 and MenuUI.return_to_editor:
@@ -612,7 +741,7 @@ func _update_title_diorama(delta: float) -> void:
 			_title_cam.current = false
 			if player.camera:
 				player.camera.current = true
-		if hud and not hud.visible:
+		if hud and not hud.visible and (transition_ui == null or not transition_ui.is_active()):
 			hud.visible = true
 
 

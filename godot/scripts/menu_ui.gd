@@ -34,6 +34,13 @@ static var msaa_mode: int = 1 # 0=Off, 1=2x, 2=4x
 static var invert_y: bool = false
 static var speedrun_timer_enabled: bool = false
 static var campaign_elapsed: float = 0.0
+static var campaign_kills: int = 0
+static var campaign_total_enemies: int = 0
+static var campaign_secrets: int = 0
+static var campaign_total_secrets: int = 0
+static var campaign_urns: int = 0
+static var campaign_total_urns: int = 0
+static var campaign_levels_cleared: int = 0
 static var crucible_mode: bool = false
 static var crucible_mutator: int = 0 # 0=Standard, 1=Mace & Parry Only, 2=Instagib, 3=Low Gravity
 static var crucible_best_wave: int = 0
@@ -222,9 +229,30 @@ static func save_carry_state(p: PlayerExplorer) -> void:
 	carry_active_weapon = p.active_weapon
 
 
+static func record_level_completion(kills: int, total_enemies: int, secret_found: bool, urns: int, total_urns: int) -> void:
+	campaign_kills += kills
+	campaign_total_enemies += total_enemies
+	campaign_secrets += (1 if secret_found else 0)
+	campaign_total_secrets += 1
+	campaign_urns += urns
+	campaign_total_urns += total_urns
+	campaign_levels_cleared += 1
+
+
+static func reset_campaign_stats() -> void:
+	campaign_elapsed = 0.0
+	campaign_kills = 0
+	campaign_total_enemies = 0
+	campaign_secrets = 0
+	campaign_total_secrets = 0
+	campaign_urns = 0
+	campaign_total_urns = 0
+	campaign_levels_cleared = 0
+
+
 static func reset_campaign_weapons() -> void:
 	unlocked_weapons = {0: true}
-	campaign_elapsed = 0.0
+	reset_campaign_stats()
 	clear_carry_state()
 
 const DIFF_NAMES := ["Acolyte", "Slayer", "Nightmare"]
@@ -259,6 +287,7 @@ static func get_proj_speed_scale() -> float:
 static func sync_weapons_for_level(lvl: int) -> void:
 	# Ensure Level Select grants baseline weapons expected for jumping directly into lvl
 	clear_carry_state()
+	reset_campaign_stats()
 	unlocked_weapons = {0: true}
 	if lvl >= -2:
 		unlocked_weapons[1] = true # Revolver (from Surface Outpost S1)
@@ -272,9 +301,15 @@ static func sync_weapons_for_level(lvl: int) -> void:
 		unlocked_weapons[5] = true # Machine Gun (from L4)
 
 var is_menu_open: bool = false
-var _bg: ColorRect
+var _bg: Control
+var _art_backdrop: TextureRect
+var _scrim: ColorRect
+var _art_fx: ColorRect
 var _panel: PanelContainer
-var _tabs: TabContainer
+var _nav_btns: Array[Button] = []
+var _tab_pages: Array[Control] = []
+var _active_tab: int = 0
+var _art_drift_t: float = 0.0
 var _title_lbl: Label
 var _sub_lbl: Label
 var _btn_play: Button
@@ -356,38 +391,252 @@ func _add_slider_row(parent: VBoxContainer, label_txt: String, min_v: float, max
 	return sl
 
 
+func _process(delta: float) -> void:
+	if not is_menu_open or not _is_title_mode or _art_backdrop == null or not _art_backdrop.visible:
+		return
+	_art_drift_t += delta
+	var vp_sz := get_viewport().get_visible_rect().size
+	_art_backdrop.pivot_offset = vp_sz * 0.5
+	var z := 1.035 + sin(_art_drift_t * 0.22) * 0.025
+	_art_backdrop.scale = Vector2(z, z)
+
+
+func _make_grabber_tex(col: Color, sz: int = 16) -> ImageTexture:
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var half := float(sz - 1) * 0.5
+	for y in sz:
+		for x in sz:
+			var dx := absf(float(x) - half)
+			var dy := absf(float(y) - half)
+			var manh := dx + dy
+			if manh <= half:
+				var edge := manh >= half - 1.6
+				var c := Color(0.20, 0.12, 0.05, 1.0) if edge else col
+				if not edge and (float(y) < half):
+					c = c.lightened(0.18)
+				img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_chiseled_box(bg_col: Color, border_col: Color, bw: int = 2, bot_extra: int = 2, pad_h: int = 12, pad_v: int = 7) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg_col
+	sb.border_color = border_col
+	sb.border_width_left = bw
+	sb.border_width_right = bw
+	sb.border_width_top = bw
+	sb.border_width_bottom = bw + bot_extra
+	sb.set_corner_radius_all(3)
+	sb.content_margin_left = pad_h
+	sb.content_margin_right = pad_h
+	sb.content_margin_top = pad_v
+	sb.content_margin_bottom = pad_v
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.45)
+	sb.shadow_size = 4
+	sb.shadow_offset = Vector2(0, 2)
+	return sb
+
+
+func _build_artistic_theme() -> Theme:
+	var th := Theme.new()
+	var narrow_f := load("res://assets/fonts/LiberationSansNarrow-Bold.ttf") as Font
+	if narrow_f:
+		th.default_font = narrow_f
+	th.default_font_size = 15
+
+	# Labels
+	th.set_color("font_color", "Label", Color(0.92, 0.87, 0.78))
+	th.set_color("font_shadow_color", "Label", Color(0.0, 0.0, 0.0, 0.85))
+	th.set_constant("shadow_offset_x", "Label", 1)
+	th.set_constant("shadow_offset_y", "Label", 1)
+
+	# Carved iron & brass Buttons
+	var btn_n := _make_chiseled_box(Color(0.085, 0.072, 0.095, 0.94), Color(0.56, 0.42, 0.22, 0.90), 1, 2, 12, 7)
+	var btn_h := _make_chiseled_box(Color(0.16, 0.115, 0.11, 0.98), Color(0.96, 0.74, 0.30, 1.0), 2, 2, 12, 7)
+	var btn_p := _make_chiseled_box(Color(0.22, 0.12, 0.08, 0.98), Color(1.0, 0.84, 0.36, 1.0), 2, 1, 12, 7)
+	for cls in ["Button", "OptionButton"]:
+		th.set_stylebox("normal", cls, btn_n)
+		th.set_stylebox("hover", cls, btn_h)
+		th.set_stylebox("pressed", cls, btn_p)
+		th.set_stylebox("focus", cls, btn_h)
+		th.set_color("font_color", cls, Color(0.94, 0.88, 0.76))
+		th.set_color("font_hover_color", cls, Color(1.0, 0.90, 0.50))
+		th.set_color("font_pressed_color", cls, Color(1.0, 0.82, 0.36))
+
+	# Dropdown PopupMenu
+	var pop_bg := _make_chiseled_box(Color(0.055, 0.048, 0.070, 0.97), Color(0.76, 0.56, 0.26, 0.95), 2, 1, 6, 6)
+	var pop_hv := _make_chiseled_box(Color(0.22, 0.14, 0.09, 0.95), Color(0.95, 0.72, 0.28, 0.95), 1, 0, 6, 4)
+	th.set_stylebox("panel", "PopupMenu", pop_bg)
+	th.set_stylebox("hover", "PopupMenu", pop_hv)
+	th.set_color("font_color", "PopupMenu", Color(0.92, 0.86, 0.76))
+	th.set_color("font_hover_color", "PopupMenu", Color(1.0, 0.88, 0.44))
+
+	# CheckButton
+	th.set_color("font_color", "CheckButton", Color(0.92, 0.87, 0.78))
+	th.set_color("font_hover_color", "CheckButton", Color(1.0, 0.88, 0.46))
+	th.set_color("font_pressed_color", "CheckButton", Color(1.0, 0.84, 0.36))
+
+	# HSlider: forged iron track + molten gold fill + diamond grabber
+	var sl_bg := StyleBoxFlat.new()
+	sl_bg.bg_color = Color(0.06, 0.05, 0.08, 0.95)
+	sl_bg.border_color = Color(0.46, 0.36, 0.20, 0.85)
+	sl_bg.set_border_width_all(1)
+	sl_bg.set_corner_radius_all(2)
+	sl_bg.content_margin_top = 4
+	sl_bg.content_margin_bottom = 4
+	var sl_fill := StyleBoxFlat.new()
+	sl_fill.bg_color = Color(0.88, 0.56, 0.16, 0.95)
+	sl_fill.set_corner_radius_all(2)
+	var sl_fill_h := StyleBoxFlat.new()
+	sl_fill_h.bg_color = Color(1.0, 0.76, 0.26, 1.0)
+	sl_fill_h.set_corner_radius_all(2)
+	th.set_stylebox("slider", "HSlider", sl_bg)
+	th.set_stylebox("grabber_area", "HSlider", sl_fill)
+	th.set_stylebox("grabber_area_highlight", "HSlider", sl_fill_h)
+	th.set_icon("grabber", "HSlider", _make_grabber_tex(Color(0.94, 0.74, 0.30), 16))
+	th.set_icon("grabber_highlight", "HSlider", _make_grabber_tex(Color(1.0, 0.90, 0.48), 18))
+
+	# Separator
+	var sep := StyleBoxFlat.new()
+	sep.bg_color = Color(0.68, 0.50, 0.24, 0.45)
+	sep.content_margin_top = 1
+	sep.content_margin_bottom = 1
+	th.set_stylebox("separator", "HSeparator", sep)
+
+	return th
+
+
+func _select_tab(idx: int) -> void:
+	_active_tab = clampi(idx, 0, maxi(0, _tab_pages.size() - 1))
+	for i in _tab_pages.size():
+		_tab_pages[i].visible = (i == _active_tab)
+	for i in _nav_btns.size():
+		var b := _nav_btns[i]
+		if i == _active_tab:
+			var act_sb := _make_chiseled_box(Color(0.20, 0.12, 0.08, 0.96), Color(1.0, 0.78, 0.30, 1.0), 1, 3, 10, 6)
+			b.add_theme_stylebox_override("normal", act_sb)
+			b.add_theme_color_override("font_color", Color(1.0, 0.88, 0.44))
+		else:
+			var idle_sb := _make_chiseled_box(Color(0.06, 0.055, 0.08, 0.82), Color(0.42, 0.33, 0.20, 0.75), 1, 1, 10, 6)
+			b.add_theme_stylebox_override("normal", idle_sb)
+			b.add_theme_color_override("font_color", Color(0.76, 0.72, 0.66))
+
+
+func _update_title_artwork() -> void:
+	if _art_backdrop == null:
+		return
+	var art_path := LevelTransitionUI.ART_OUTPOST
+	if floor_depth == 1:
+		art_path = LevelTransitionUI.ART_DESCENT
+	elif floor_depth >= 5:
+		art_path = LevelTransitionUI.ART_VICTORY
+	elif floor_depth >= 2:
+		art_path = LevelTransitionUI.ART_CRYPTS
+	if ResourceLoader.exists(art_path):
+		var tex := load(art_path) as Texture2D
+		if tex:
+			_art_backdrop.texture = tex
+
+
 func _build_ui() -> void:
-	_bg = ColorRect.new()
+	_bg = Control.new()
 	_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_bg.color = Color(0.02, 0.02, 0.04, 0.48)
+	_bg.theme = _build_artistic_theme()
 	add_child(_bg)
 
-	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_bg.add_child(center)
+	# Fullscreen painted artwork backdrop for Title Screen
+	_art_backdrop = TextureRect.new()
+	_art_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_art_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_art_backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_bg.add_child(_art_backdrop)
+	_update_title_artwork()
 
+	# Smoked atmospheric scrim
+	_scrim = ColorRect.new()
+	_scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_scrim.color = Color(0.02, 0.015, 0.03, 0.42)
+	_bg.add_child(_scrim)
+
+	# Painterly vignette + subtle old-school CRT scanlines + left editorial gradient
+	_art_fx = ColorRect.new()
+	_art_fx.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_art_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var fx_sh := Shader.new()
+	fx_sh.code = """
+shader_type canvas_item;
+void fragment() {
+	float left_grad = smoothstep(0.72, 0.08, UV.x) * 0.62;
+	vec2 d = UV - vec2(0.5);
+	float vig = clamp(dot(d, d) * 1.45, 0.0, 0.65);
+	float scan = (sin(FRAGCOORD.y * 3.14159 * 0.65) > 0.0) ? 0.045 : 0.0;
+	COLOR = vec4(0.015, 0.01, 0.02, clamp(left_grad + vig * 0.48 + scan, 0.0, 0.88));
+}
+"""
+	var fx_mat := ShaderMaterial.new()
+	fx_mat.shader = fx_sh
+	_art_fx.material = fx_mat
+	_bg.add_child(_art_fx)
+
+	# Left-anchored editorial layout so the painted world artwork shines on the right
+	var margin := MarginContainer.new()
+	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 52)
+	margin.add_theme_constant_override("margin_right", 52)
+	margin.add_theme_constant_override("margin_top", 36)
+	margin.add_theme_constant_override("margin_bottom", 36)
+	_bg.add_child(margin)
+
+	var hsplit := HBoxContainer.new()
+	margin.add_child(hsplit)
+
+	var left_align := VBoxContainer.new()
+	left_align.alignment = BoxContainer.ALIGNMENT_CENTER
+	hsplit.add_child(left_align)
+
+	# Outer brass-trimmed gothic plaque
 	_panel = PanelContainer.new()
-	_panel.custom_minimum_size = Vector2(540, 0)
+	_panel.custom_minimum_size = Vector2(548, 0)
 	var st := StyleBoxFlat.new()
-	st.bg_color = Color(0.06, 0.055, 0.085, 0.88)
-	st.border_color = Color(0.76, 0.58, 0.30, 0.88)
-	st.set_border_width_all(2)
-	st.set_corner_radius_all(6)
-	st.set_content_margin_all(22)
+	st.bg_color = Color(0.042, 0.036, 0.056, 0.86)
+	st.border_color = Color(0.78, 0.58, 0.26, 0.92)
+	st.border_width_left = 3
+	st.border_width_right = 2
+	st.border_width_top = 2
+	st.border_width_bottom = 4
+	st.set_corner_radius_all(4)
+	st.content_margin_left = 26
+	st.content_margin_right = 26
+	st.content_margin_top = 22
+	st.content_margin_bottom = 22
+	st.shadow_color = Color(0.0, 0.0, 0.0, 0.72)
+	st.shadow_size = 18
+	st.shadow_offset = Vector2(4, 6)
 	_panel.add_theme_stylebox_override("panel", st)
-	center.add_child(_panel)
+	left_align.add_child(_panel)
 
 	var root_vb := VBoxContainer.new()
 	root_vb.add_theme_constant_override("separation", 10)
 	_panel.add_child(root_vb)
+
+	var crest_orn := Label.new()
+	crest_orn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	crest_orn.text = "━━━━━━━━━━  ◆  ━━━━━━━━━━"
+	crest_orn.add_theme_font_size_override("font_size", 12)
+	crest_orn.add_theme_color_override("font_color", Color(0.84, 0.62, 0.26, 0.85))
+	root_vb.add_child(crest_orn)
 
 	_title_lbl = Label.new()
 	_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var serif_f := load("res://assets/fonts/LiberationSerif-Bold.ttf") as Font
 	if serif_f:
 		_title_lbl.add_theme_font_override("font", serif_f)
-	_title_lbl.add_theme_font_size_override("font_size", 32)
-	_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.80, 0.34))
+	_title_lbl.add_theme_font_size_override("font_size", 36)
+	_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.82, 0.32))
+	_title_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.95))
+	_title_lbl.add_theme_constant_override("shadow_offset_x", 3)
+	_title_lbl.add_theme_constant_override("shadow_offset_y", 3)
 	_title_lbl.text = "CRYPTS OF ASH & IRON"
 	root_vb.add_child(_title_lbl)
 
@@ -397,30 +646,57 @@ func _build_ui() -> void:
 	if narrow_f:
 		_sub_lbl.add_theme_font_override("font", narrow_f)
 	_sub_lbl.add_theme_font_size_override("font_size", 15)
-	_sub_lbl.add_theme_color_override("font_color", Color(0.78, 0.74, 0.82))
+	_sub_lbl.add_theme_color_override("font_color", Color(0.92, 0.64, 0.34))
 	_sub_lbl.text = "Floor %d  ·  Dark-Fantasy FPS" % floor_depth
 	root_vb.add_child(_sub_lbl)
 
-	_tabs = TabContainer.new()
-	_tabs.custom_minimum_size = Vector2(496, 330)
-	root_vb.add_child(_tabs)
+	# Carved-iron navigation bar (replaces desktop TabContainer)
+	var nav_row := HBoxContainer.new()
+	nav_row.add_theme_constant_override("separation", 6)
+	root_vb.add_child(nav_row)
+	_nav_btns.clear()
+	_tab_pages.clear()
+	var nav_names := ["CAMPAIGN", "VIDEO", "AUDIO", "CONTROLS"]
+	for ni in nav_names.size():
+		var nb := Button.new()
+		nb.text = nav_names[ni]
+		nb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		nb.custom_minimum_size = Vector2(0, 32)
+		var captured_i := ni
+		nb.pressed.connect(func(): _select_tab(captured_i))
+		nav_row.add_child(nb)
+		_nav_btns.append(nb)
+
+	var page_holder := PanelContainer.new()
+	page_holder.custom_minimum_size = Vector2(496, 358)
+	var ph_sb := StyleBoxFlat.new()
+	ph_sb.bg_color = Color(0.025, 0.022, 0.036, 0.62)
+	ph_sb.border_color = Color(0.52, 0.38, 0.20, 0.55)
+	ph_sb.set_border_width_all(1)
+	ph_sb.set_corner_radius_all(3)
+	ph_sb.set_content_margin_all(12)
+	page_holder.add_theme_stylebox_override("panel", ph_sb)
+	root_vb.add_child(page_holder)
 
 	# === TAB 1: CAMPAIGN ===
 	var tab_play := MarginContainer.new()
 	tab_play.name = "Campaign"
-	tab_play.add_theme_constant_override("margin_top", 12)
-	tab_play.add_theme_constant_override("margin_left", 8)
-	tab_play.add_theme_constant_override("margin_right", 8)
-	tab_play.add_theme_constant_override("margin_bottom", 8)
-	_tabs.add_child(tab_play)
+	page_holder.add_child(tab_play)
+	_tab_pages.append(tab_play)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
+	vbox.add_theme_constant_override("separation", 9)
 	tab_play.add_child(vbox)
 
 	_btn_play = Button.new()
 	_btn_play.text = "DESCEND INTO THE CRYPTS"
-	_btn_play.custom_minimum_size = Vector2(0, 44)
+	_btn_play.custom_minimum_size = Vector2(0, 48)
+	if serif_f:
+		_btn_play.add_theme_font_override("font", serif_f)
+	_btn_play.add_theme_font_size_override("font_size", 19)
+	_btn_play.add_theme_color_override("font_color", Color(1.0, 0.90, 0.52))
+	_btn_play.add_theme_stylebox_override("normal", _make_chiseled_box(Color(0.26, 0.08, 0.06, 0.96), Color(0.96, 0.72, 0.28, 1.0), 2, 3, 14, 8))
+	_btn_play.add_theme_stylebox_override("hover", _make_chiseled_box(Color(0.38, 0.12, 0.07, 1.0), Color(1.0, 0.88, 0.42, 1.0), 2, 3, 14, 8))
 	_btn_play.pressed.connect(_on_play_pressed)
 	vbox.add_child(_btn_play)
 
@@ -529,10 +805,8 @@ func _build_ui() -> void:
 	# === TAB 2: VIDEO & RAY TECH ===
 	var tab_vid := MarginContainer.new()
 	tab_vid.name = "Video"
-	tab_vid.add_theme_constant_override("margin_top", 14)
-	tab_vid.add_theme_constant_override("margin_left", 10)
-	tab_vid.add_theme_constant_override("margin_right", 10)
-	_tabs.add_child(tab_vid)
+	page_holder.add_child(tab_vid)
+	_tab_pages.append(tab_vid)
 
 	var v_box := VBoxContainer.new()
 	v_box.add_theme_constant_override("separation", 12)
@@ -642,10 +916,8 @@ func _build_ui() -> void:
 	# === TAB 3: AUDIO ===
 	var tab_aud := MarginContainer.new()
 	tab_aud.name = "Audio"
-	tab_aud.add_theme_constant_override("margin_top", 14)
-	tab_aud.add_theme_constant_override("margin_left", 10)
-	tab_aud.add_theme_constant_override("margin_right", 10)
-	_tabs.add_child(tab_aud)
+	page_holder.add_child(tab_aud)
+	_tab_pages.append(tab_aud)
 
 	var a_box := VBoxContainer.new()
 	a_box.add_theme_constant_override("separation", 10)
@@ -684,10 +956,8 @@ func _build_ui() -> void:
 	# === TAB 4: CONTROLS ===
 	var tab_ctl := MarginContainer.new()
 	tab_ctl.name = "Controls"
-	tab_ctl.add_theme_constant_override("margin_top", 14)
-	tab_ctl.add_theme_constant_override("margin_left", 10)
-	tab_ctl.add_theme_constant_override("margin_right", 10)
-	_tabs.add_child(tab_ctl)
+	page_holder.add_child(tab_ctl)
+	_tab_pages.append(tab_ctl)
 
 	var c_box := VBoxContainer.new()
 	c_box.add_theme_constant_override("separation", 10)
@@ -737,6 +1007,8 @@ func _build_ui() -> void:
 		kb_vb.add_child(row)
 		_rebind_buttons[act] = btn
 
+	_select_tab(0)
+
 
 func _refresh_custom_levels() -> void:
 	if _custom_btn == null or _custom_row == null:
@@ -754,9 +1026,12 @@ func open_title() -> void:
 	_is_title_mode = true
 	is_menu_open = true
 	_bg.visible = true
-	_bg.color = Color(0.02, 0.02, 0.04, 0.36)
-	if _tabs:
-		_tabs.current_tab = 0
+	if _art_backdrop:
+		_update_title_artwork()
+		_art_backdrop.visible = true
+	if _scrim:
+		_scrim.color = Color(0.02, 0.015, 0.03, 0.24)
+	_select_tab(0)
 	_refresh_custom_levels()
 	_btn_editor.text = "RETURN TO LEVEL EDITOR (F5)" if return_to_editor else "3D LEVEL EDITOR"
 	var meta := DungeonBuilder.get_level_meta(floor_depth)
@@ -782,9 +1057,11 @@ func open_pause() -> void:
 	_is_title_mode = false
 	is_menu_open = true
 	_bg.visible = true
-	_bg.color = Color(0.03, 0.02, 0.04, 0.72)
-	if _tabs:
-		_tabs.current_tab = 0
+	if _art_backdrop:
+		_art_backdrop.visible = false
+	if _scrim:
+		_scrim.color = Color(0.03, 0.02, 0.04, 0.74)
+	_select_tab(0)
 	_refresh_custom_levels()
 	_btn_editor.text = "RETURN TO LEVEL EDITOR (F5)" if return_to_editor else "3D LEVEL EDITOR"
 	var meta := DungeonBuilder.get_level_meta(floor_depth)

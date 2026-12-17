@@ -119,10 +119,17 @@ class CrosshairDraw extends Control:
 					draw_arc(c, lerpf(62.0, 44.0, ads), 0.0, TAU, 40, Color(1.0, 0.78, 0.34, ads * 0.80), 1.5)
 				draw_circle(c, 1.8, Color(1.0, 0.86, 0.42, 0.96))
 			PlayerExplorer.WeaponId.MORTAR:
-				draw_arc(c, 16.0, PI * 0.16, PI * 0.84, 16, col, 2.0)
-				draw_line(c + Vector2(-7, 5), c + Vector2(7, 5), Color(1.0, 0.72, 0.34, 0.82), 1.5)
-				draw_line(c + Vector2(-4.5, 10), c + Vector2(4.5, 10), Color(1.0, 0.72, 0.34, 0.74), 1.4)
-				draw_circle(c, 2.0, Color(1.0, 0.68, 0.28, 0.92))
+				var gap := lerpf(7.0, 4.0, ads)
+				var span := lerpf(16.0, 24.0, ads)
+				draw_line(c + Vector2(-span, 0), c + Vector2(-gap, 0), col, 1.8)
+				draw_line(c + Vector2(gap, 0), c + Vector2(span, 0), col, 1.8)
+				draw_line(c + Vector2(0, -span * 0.7), c + Vector2(0, -gap), col, 1.6)
+				draw_line(c + Vector2(-7, 6), c + Vector2(7, 6), Color(1.0, 0.66, 0.24, 0.85), 1.5)
+				draw_line(c + Vector2(-4.5, 11), c + Vector2(4.5, 11), Color(1.0, 0.66, 0.24, 0.76), 1.4)
+				if ads > 0.12:
+					draw_arc(c, lerpf(58.0, 40.0, ads), 0.0, TAU, 36, Color(0.06, 0.05, 0.04, ads * 0.62), 3.6)
+					draw_arc(c, lerpf(58.0, 40.0, ads), 0.0, TAU, 36, Color(1.0, 0.62, 0.20, ads * 0.82), 1.5)
+				draw_circle(c, 2.0, Color(1.0, 0.68, 0.24, 0.96))
 			PlayerExplorer.WeaponId.MACHINEGUN:
 				var d := (6.5 + bloom * 14.0) * lerpf(1.0, 0.46, ads)
 				var tk := lerpf(5.5, 4.5, ads)
@@ -137,7 +144,7 @@ class CrosshairDraw extends Control:
 				draw_line(c + Vector2(d, d), c + Vector2(d, d - tk), mcol, 1.9)
 				draw_circle(c, 1.5 if ads < 0.5 else 2.0, mcol)
 			PlayerExplorer.WeaponId.ASTRAL_STAFF:
-				var acol := Color(0.45, 0.90, 1.0, 0.90)
+				var acol := Color(1.0, 0.56, 0.14, 0.92)
 				var arad := 10.5 + bloom * 7.0
 				draw_arc(c, arad, 0.0, TAU, 24, acol, 1.6)
 				var spin: float = (hud._elapsed * 1.4) if hud else 0.0
@@ -145,7 +152,7 @@ class CrosshairDraw extends Control:
 					var ang := spin + float(k) * PI * 0.5
 					var dir := Vector2(cos(ang), sin(ang))
 					draw_line(c + dir * (arad + 2.0), c + dir * (arad + 6.5), acol, 1.8)
-				draw_circle(c, 2.0, Color(0.75, 0.96, 1.0, 0.95))
+				draw_circle(c, 2.0, Color(1.0, 0.82, 0.32, 0.96))
 
 		# Circular reload progress arc around crosshair
 		if p and p.is_reloading():
@@ -315,7 +322,7 @@ class MinimapDraw extends Control:
 				if not is_world_pos_explored(wp.global_position):
 					continue
 				var wp2: Vector2 = map_pt.call(wp.global_position)
-				var wcol := Color(0.38, 0.88, 1.0) if wp.weapon_id == PlayerExplorer.WeaponId.ASTRAL_STAFF else Color(1.0, 0.72, 0.25)
+				var wcol := Color(1.0, 0.52, 0.14) if wp.weapon_id == PlayerExplorer.WeaponId.ASTRAL_STAFF else Color(1.0, 0.72, 0.25)
 				draw_rect(Rect2(wp2.x - 2.6, wp2.y - 2.6, 5.2, 5.2), wcol)
 
 		# Exit Lift Switch marker on non-boss facility levels (always pulsed once explored or nearby)

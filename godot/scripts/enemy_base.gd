@@ -44,7 +44,7 @@ const CONFIG := {
 	Archetype.CRYPT_HOUND: {
 		"name": "Crypt Hound",
 		"model": "res://assets/models/enemies/crypt_hound.glb",
-		"hp": 70.0, "speed": 6.6, "damage": 14.0, "range": 2.25, "preferred": 1.6,
+		"hp": 135.0, "speed": 6.6, "damage": 14.0, "range": 2.25, "preferred": 1.6,
 		"telegraph": 0.28, "cooldown": 0.95, "radius": 0.48, "height": 1.05,
 		"ranged": false, "flying": false, "sound": "hound_snarl", "gib_col": Color(0.45, 0.12, 0.10),
 	},
@@ -90,6 +90,9 @@ var max_hp: float = 70.0
 var is_boss: bool = false
 var boss_role: String = ""
 var display_name: String = ""
+var resurrected: bool = false
+var _resurrecting: bool = false
+var _wrath_light: OmniLight3D = null
 var guard_active: bool = false
 
 var player: PlayerExplorer
@@ -168,6 +171,17 @@ var _wake_hesitate: float = 0.0
 var _nav_agent: NavigationAgent3D = null
 var _nav_refresh_t: float = 0.0
 
+const DEAGGRO_LOST_LOS_SEC := 7.5
+const SEARCH_PAUSE_SEC := 2.2
+const SEARCH_ARRIVE_DIST := 1.35
+
+var has_deaggroed: bool = false
+var _last_known_pos: Vector3 = Vector3.ZERO
+var _has_last_known_pos: bool = false
+var _lost_los_timer: float = 0.0
+var _search_pause_timer: float = 0.0
+var _search_base_yaw: float = 0.0
+
 
 func setup(p_archetype: int, p_pos: Vector3, p_sector_id: int, p_force_boss: bool = false, p_boss_name: String = "", p_hp_mult: float = 1.0, p_boss_role: String = "") -> void:
 	archetype = p_archetype
@@ -236,6 +250,12 @@ func setup(p_archetype: int, p_pos: Vector3, p_sector_id: int, p_force_boss: boo
 func wake_up(delay_sec: float = 0.0) -> void:
 	if state == State.DORMANT:
 		state = State.CHASE
+		_lost_los_timer = 0.0
+		_search_pause_timer = 0.0
+		_nav_refresh_t = 0.0
+		if player != null:
+			_last_known_pos = player.global_position
+			_has_last_known_pos = true
 		if not is_boss:
 			_wake_hesitate = maxf(0.0, delay_sec)
 			_attack_cd = maxf(_attack_cd, delay_sec + randf_range(0.45, 0.90))
@@ -251,6 +271,39 @@ func wake_up(delay_sec: float = 0.0) -> void:
 				combat_manager.spawn_spark_burst(global_position + Vector3(0, 1.8, 0), Vector3.UP, Color(_cfg.get("proj_col", Color(1.0, 0.38, 0.10))), 28, 0.55)
 			if encounter_manager and encounter_manager.has_signal("banner_requested"):
 				encounter_manager.emit_signal("banner_requested", "%s AWAKENS!" % display_name.to_upper(), 3.0)
+
+
+func _can_deaggro() -> bool:
+	if is_boss:
+		return false
+	if encounter_manager != null and bool(encounter_manager.get("crucible_active")):
+		return false
+	return true
+
+
+func refresh_alert_pos(pos: Vector3) -> void:
+	_last_known_pos = pos
+	_has_last_known_pos = true
+	_lost_los_timer = 0.0
+	_search_pause_timer = 0.0
+	_nav_refresh_t = 0.0
+
+
+func _deaggro_to_dormant() -> void:
+	state = State.DORMANT
+	has_deaggroed = true
+	velocity = Vector3.ZERO
+	_lost_los_timer = 0.0
+	_search_pause_timer = 0.0
+	_has_last_known_pos = false
+	_brute_charging = false
+	guard_active = false
+	if _tele_light:
+		_tele_light.light_energy = 0.0
+	if dungeon != null:
+		var cur_sid := dungeon.get_sector_id_at(global_position)
+		if cur_sid >= 0:
+			sector_id = cur_sid
 
 
 func get_limb_names() -> Array:
@@ -1311,6 +1364,8 @@ func apply_freeze(duration: float = 4.0) -> void:
 		return
 	if state == State.DORMANT:
 		wake_up(0.0)
+	if player != null:
+		refresh_alert_pos(player.global_position)
 	_wake_hesitate = 0.0
 	_freeze_timer = maxf(_freeze_timer, duration * (0.52 if is_boss else 1.0))
 	if not is_boss:
@@ -1323,10 +1378,12 @@ func apply_freeze(duration: float = 4.0) -> void:
 
 
 func take_damage(amount: float, knockback: Vector3 = Vector3.ZERO, hit_pos: Vector3 = Vector3.ZERO, force_death_style: int = -1) -> bool:
-	if state == State.DEAD:
+	if state == State.DEAD or _resurrecting:
 		return false
 	if state == State.DORMANT:
 		wake_up(0.0)
+	if player != null:
+		refresh_alert_pos(player.global_position)
 	_wake_hesitate = 0.0
 	if MenuUI.crucible_mode and MenuUI.crucible_mutator == 2:
 		amount *= 4.5 # Instagib Glass Cannon mutator!
@@ -1398,6 +1455,9 @@ func take_damage(amount: float, knockback: Vector3 = Vector3.ZERO, hit_pos: Vect
 		combat_audio.play_2d("headshot_crunch", 0.08, -1.5)
 
 	if hp <= 0.0:
+		if boss_role == "malakor" and not resurrected:
+			_trigger_malakor_resurrection()
+			return false
 		if is_crit and combat_manager:
 			# Headshot skull-pop bone splinter burst!
 			combat_manager.spawn_spark_burst(_get_head_world_pos(), Vector3.UP, Color(0.92, 0.86, 0.74), 18, 0.36)
@@ -1475,7 +1535,106 @@ func _hide_extra_meshes() -> void:
 			m.visible = false
 
 
+func _trigger_malakor_resurrection() -> void:
+	resurrected = true
+	_resurrecting = true
+	hp = 1.0
+	state = State.STAGGER
+	_state_timer = 2.4
+	_tele_light.light_energy = 0.0
+	emit_signal("boss_hp_changed", 0.0, max_hp, "")
+
+	if DisplayServer.get_name() == "headless":
+		_complete_malakor_resurrection()
+		return
+
+	if combat_audio:
+		combat_audio.play_3d("boss_roar", global_position, 0.08, 2.0)
+	if encounter_manager and encounter_manager.has_signal("banner_requested"):
+		encounter_manager.emit_signal("banner_requested", "MALAKOR VANQUISHED...?", 1.6)
+	if combat_manager:
+		combat_manager.spawn_spark_burst(global_position + Vector3(0, 1.8, 0), Vector3.UP, Color(1.0, 0.38, 0.10), 34, 0.55)
+	if _model_root:
+		var tw_down := create_tween()
+		tw_down.set_parallel(true)
+		tw_down.tween_property(_model_root, "position:y", -0.58, 0.55).set_trans(Tween.TRANS_SINE)
+		tw_down.tween_property(_model_root, "rotation:x", 0.24, 0.55).set_trans(Tween.TRANS_SINE)
+
+	Engine.time_scale = 0.35
+	var t_slow := get_tree().create_timer(0.55, true, false, true)
+	t_slow.timeout.connect(func() -> void:
+		Engine.time_scale = 1.0
+		var t_rise := get_tree().create_timer(1.15, true, false, true)
+		t_rise.timeout.connect(func() -> void:
+			if is_instance_valid(self) and state != State.DEAD:
+				_complete_malakor_resurrection()
+		)
+	)
+
+
+func _complete_malakor_resurrection() -> void:
+	_resurrecting = false
+	display_name = "Malakor the Reborn — Wrath of Ash"
+	max_hp = maxf(600.0, max_hp * 0.85)
+	hp = max_hp
+	_phase2_triggered = true
+	state = State.CHASE
+	_state_timer = 0.0
+	_attack_cd = 0.75
+
+	# Enraged visual transformation: blazing molten crimson-red body + searing gold-orange rim fire
+	for sm in _pbr_mats:
+		sm.set_shader_parameter("tint", Color(1.65, 0.20, 0.12, 1.0))
+		sm.set_shader_parameter("rim_color", Color(1.0, 0.64, 0.10))
+		sm.set_shader_parameter("rim_strength", 1.25)
+		sm.set_shader_parameter("emissive_strength", 4.2)
+		sm.set_shader_parameter("telegraph_color", Color(1.0, 0.14, 0.06))
+
+	if _wrath_light == null:
+		_wrath_light = OmniLight3D.new()
+		_wrath_light.light_color = Color(1.0, 0.18, 0.08)
+		_wrath_light.light_energy = 5.6
+		_wrath_light.omni_range = 15.0
+		_wrath_light.position = Vector3(0, 2.2, 0)
+		add_child(_wrath_light)
+
+	if _model_root:
+		var tw_up := create_tween()
+		tw_up.set_parallel(true)
+		tw_up.tween_property(_model_root, "position:y", 0.0, 0.48).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw_up.tween_property(_model_root, "rotation:x", 0.0, 0.42).set_trans(Tween.TRANS_SINE)
+		tw_up.tween_property(_model_root, "scale", _model_root.scale * 1.14, 0.55).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+	# Full Health & Armor restoration for the Slayer to face the enraged boss!
+	if player != null and not player.is_dead:
+		player.health = player.max_health
+		player.armor = player.max_armor
+		for w_id in player.ammo.keys():
+			var cur_a := int(player.ammo[w_id])
+			var floor_a := 24 if int(w_id) == PlayerExplorer.WeaponId.SHOTGUN else (
+				18 if int(w_id) == PlayerExplorer.WeaponId.CROSSBOW else (
+				12 if int(w_id) == PlayerExplorer.WeaponId.MORTAR else (
+				80 if int(w_id) == PlayerExplorer.WeaponId.MACHINEGUN else 36)))
+			if cur_a < floor_a:
+				player.ammo[w_id] = floor_a
+		player.emit_signal("stats_changed")
+		player.add_screen_shake(0.75)
+
+	if combat_manager:
+		combat_manager.spawn_spark_burst(global_position + Vector3(0, 2.2, 0), Vector3.UP, Color(1.0, 0.22, 0.06), 64, 0.85)
+		combat_manager.spawn_shockwave_ring(global_position, 16.0, 14.0, 0.0, Color(1.0, 0.18, 0.08))
+	if combat_audio:
+		combat_audio.play_3d("boss_roar", global_position, 0.04, 3.0)
+		combat_audio.play_2d("boss_braam", 0.02, -1.0)
+		combat_audio.play_2d("key_chime", 0.04, -2.0)
+	if encounter_manager and encounter_manager.has_signal("banner_requested"):
+		encounter_manager.emit_signal("banner_requested", "THE ASH-CROWNED REFUSES TO DIE!  —  FULL HEALTH & ARMOR RESTORED!", 4.2)
+	emit_signal("boss_hp_changed", hp, max_hp, display_name)
+
+
 func _die(force_style: int = -1) -> void:
+	if _wrath_light and is_instance_valid(_wrath_light):
+		_wrath_light.light_energy = 0.0
 	state = State.DEAD
 	collision_layer = 0
 	collision_mask = 0
@@ -1657,13 +1816,25 @@ func _physics_process(delta: float) -> void:
 	var flat_to := Vector3(to_player.x, 0.0, to_player.z)
 	var dist := flat_to.length()
 	var dir := flat_to.normalized() if dist > 0.01 else Vector3.FORWARD
+	var has_los := _has_line_of_sight()
+	var can_deaggro := _can_deaggro()
+	var searching_lkp := (state == State.CHASE and can_deaggro and not has_los)
 
-	# Target yaw toward player (Bone Archer turns into its run direction during CHASE)
+	# Target yaw toward player (or movement/search heading when investigating last-known position out of sight)
 	var player_yaw := atan2(-dir.x, -dir.z)
 	var cur_h_speed := Vector2(velocity.x, velocity.z).length()
 	var target_yaw := player_yaw
 	var turn_rate := 8.0
-	if archetype == Archetype.BONE_ARCHER:
+	if searching_lkp:
+		if cur_h_speed > 0.35:
+			target_yaw = atan2(-velocity.x, -velocity.z)
+			turn_rate = 8.5
+		elif _search_pause_timer > 0.0:
+			target_yaw = _search_base_yaw + sin(_search_pause_timer * 2.6) * 0.85
+			turn_rate = 5.0
+		else:
+			target_yaw = rotation.y
+	elif archetype == Archetype.BONE_ARCHER:
 		if state == State.CHASE and cur_h_speed > 0.55:
 			target_yaw = atan2(-velocity.x, -velocity.z)
 			turn_rate = 9.5
@@ -1677,7 +1848,7 @@ func _physics_process(delta: float) -> void:
 		speed *= 0.52 # Hamstring leg-shot cripple!
 	if _buff_timer > 0.0:
 		speed *= 1.22
-	if is_boss and hp < max_hp * 0.5:
+	if is_boss and (hp < max_hp * 0.5 or resurrected):
 		speed *= 1.24
 	if guard_active and boss_role == "warden":
 		speed *= 0.65
@@ -1765,9 +1936,50 @@ func _physics_process(delta: float) -> void:
 			var move_dir := Vector3.ZERO
 			var pref: float = float(_cfg.preferred)
 			var atk_range: float = float(_cfg.range)
-			var has_los := _has_line_of_sight()
 
-			if dist > pref or not has_los:
+			if has_los:
+				_last_known_pos = player.global_position
+				_has_last_known_pos = true
+				_lost_los_timer = 0.0
+				_search_pause_timer = 0.0
+			elif can_deaggro:
+				_lost_los_timer += delta
+				if not _has_last_known_pos:
+					_last_known_pos = global_position
+					_has_last_known_pos = true
+				if _lost_los_timer >= DEAGGRO_LOST_LOS_SEC:
+					_deaggro_to_dormant()
+					_animate_limbs(delta, 0.0, 0.0)
+					return
+
+			if searching_lkp:
+				var to_lkp := Vector3(_last_known_pos.x - global_position.x, 0.0, _last_known_pos.z - global_position.z)
+				var lkp_dist := to_lkp.length()
+				var arrived := (lkp_dist <= SEARCH_ARRIVE_DIST)
+				if not arrived:
+					move_dir = to_lkp / lkp_dist
+					if _nav_agent != null and not is_flying:
+						_nav_refresh_t -= delta
+						if _nav_refresh_t <= 0.0:
+							_nav_refresh_t = 0.24
+							_nav_agent.target_position = _last_known_pos
+						if _nav_agent.is_navigation_finished() and lkp_dist <= 2.4:
+							arrived = true
+						elif not _nav_agent.is_navigation_finished():
+							var wp := _nav_agent.get_next_path_position()
+							var to_wp := Vector3(wp.x - global_position.x, 0.0, wp.z - global_position.z)
+							if to_wp.length_squared() > 0.04:
+								move_dir = to_wp.normalized()
+				if arrived:
+					move_dir = Vector3.ZERO
+					if _search_pause_timer <= 0.0:
+						_search_base_yaw = rotation.y
+					_search_pause_timer += delta
+					if _search_pause_timer >= SEARCH_PAUSE_SEC:
+						_deaggro_to_dormant()
+						_animate_limbs(delta, 0.0, 0.0)
+						return
+			elif dist > pref or not has_los:
 				move_dir = dir
 				# Use real NavigationServer3D pathfinding around walls, pillars, and corners
 				if _nav_agent != null and not is_flying and (not has_los or dist > 3.2):
@@ -1851,7 +2063,7 @@ func _physics_process(delta: float) -> void:
 				state = State.ATTACK
 				_state_timer = 0.28
 				_tele_light.light_energy = 0.0
-				_attack_cd = float(_cfg.cooldown) * MenuUI.get_aggression_scale() * (0.76 if (is_boss and hp < max_hp * 0.5) else 1.0)
+				_attack_cd = float(_cfg.cooldown) * MenuUI.get_aggression_scale() * (0.72 if resurrected else (0.76 if (is_boss and hp < max_hp * 0.5) else 1.0))
 
 		State.ATTACK:
 			_state_timer -= delta
@@ -1870,7 +2082,7 @@ func _physics_process(delta: float) -> void:
 			velocity.y -= 18.0 * delta
 
 	move_and_slide()
-	var aim_yaw_diff := wrapf(player_yaw - rotation.y, -PI, PI)
+	var aim_yaw_diff := wrapf((target_yaw if searching_lkp else player_yaw) - rotation.y, -PI, PI)
 	_animate_limbs(delta, Vector2(velocity.x, velocity.z).length(), aim_yaw_diff)
 
 
